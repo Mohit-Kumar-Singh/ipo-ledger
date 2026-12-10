@@ -45,14 +45,18 @@ const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY)
 // while this copy stayed at 7% — so the cron kept auto-importing IPOs the
 // manual paths deliberately exclude. Keep the two in sync. Missing/unparseable
 // GMP text is left eligible; this only excludes a GMP ipoji has actually
-// published as low, not one it hasn't reported yet.
+// published as low, not one it hasn't reported yet. The floor applies to NEW
+// IPOs only (see upsertCandidate) — a saved one must keep updating, or its
+// GMP, allotment and listing data go stale. Mirrors web/src/lib/ipoEligibility.ts.
 const MIN_SYNC_GMP_PERCENT = 10
 
 function isEligible(c: Candidate): boolean {
-  if (c.open_date == null || c.close_date == null || c.lot_size == null) return false
+  return c.open_date != null && c.close_date != null && c.lot_size != null
+}
+
+function isBelowGmpFloor(c: Candidate): boolean {
   const gmpPercent = parseGmpPercent(c.gmp)
-  if (gmpPercent != null && gmpPercent < MIN_SYNC_GMP_PERCENT) return false
-  return true
+  return gmpPercent != null && gmpPercent < MIN_SYNC_GMP_PERCENT
 }
 
 // Ported from web/src/lib/ipoUpdatePayload.ts (see its comment): fields ipoji
@@ -61,7 +65,7 @@ function isEligible(c: Candidate): boolean {
 // brand-new row but would wipe a known listing date / registrar every 4h.
 function withoutEmptyEnrichment<T extends Record<string, unknown>>(payload: T): Partial<T> {
   const out: Record<string, unknown> = { ...payload }
-  for (const key of ['allotment_date', 'listing_date', 'issue_size', 'retail_issue_size', 'retail_subscription_rate']) {
+  for (const key of ['gmp_notes', 'allotment_date', 'listing_date', 'issue_size', 'retail_issue_size', 'retail_subscription_rate']) {
     if (out[key] == null || out[key] === '') delete out[key]
   }
   if (out.registrar === 'OTHER') delete out.registrar
@@ -111,7 +115,7 @@ async function findExisting(ipojiSlug: string | null, companyName: string): Prom
   return findExistingMatch(ipojiSlug, bySlug, byName ?? [])
 }
 
-async function upsertCandidate(c: Candidate): Promise<'saved' | 'failed'> {
+async function upsertCandidate(c: Candidate): Promise<'saved' | 'skipped' | 'failed'> {
   let allotment_date: string | null = null
   let listing_date: string | null = null
   let issue_size: string | null = c.issue_size
@@ -175,6 +179,8 @@ async function upsertCandidate(c: Candidate): Promise<'saved' | 'failed'> {
     return error ? 'failed' : 'saved'
   }
 
+  if (isBelowGmpFloor(c)) return 'skipped'
+
   const { error: insertError } = await admin.from('ipos').insert(payload)
   if (!insertError) return 'saved'
   // Concurrent workers in the same mapWithConcurrency batch can race past
@@ -214,6 +220,7 @@ Deno.serve(async (req) => {
       const results = await mapWithConcurrency(eligible, 4, upsertCandidate)
       for (const result of results) {
         if (result === 'saved') saved++
+        else if (result === 'skipped') skipped++
         else failed++
       }
     } catch (err) {

@@ -14,7 +14,7 @@ describe('withoutEmptyEnrichment', () => {
       retail_subscription_rate: null,
       registrar: 'OTHER',
     }
-    expect(withoutEmptyEnrichment(payload)).toEqual({ company_name: 'NSE', lot_size: 8, gmp_notes: null })
+    expect(withoutEmptyEnrichment(payload)).toEqual({ company_name: 'NSE', lot_size: 8 })
   })
 
   it('keeps fields ipoji actually reported, including a changed date', () => {
@@ -28,7 +28,8 @@ describe('withoutEmptyEnrichment', () => {
     expect(withoutEmptyEnrichment(payload)).toEqual(payload)
   })
 
-  it('still passes live GMP through, even when empty', () => {
-    expect(withoutEmptyEnrichment({ company_name: 'X', gmp_notes: null })).toHaveProperty('gmp_notes', null)
+  it('keeps the last GMP when ipoji shows none, and passes a new one through', () => {
+    expect(withoutEmptyEnrichment({ company_name: 'X', gmp_notes: null })).not.toHaveProperty('gmp_notes')
+    expect(withoutEmptyEnrichment({ company_name: 'X', gmp_notes: 'GMP: ₹1 (0.5%)' })).toHaveProperty('gmp_notes', 'GMP: ₹1 (0.5%)')
   })
 })

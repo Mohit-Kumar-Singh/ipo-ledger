@@ -12,6 +12,8 @@ import { useAuth } from '../../contexts/AuthContext'
 import { parseGmpPercent } from '../../lib/ipoGmp'
 import { canArchiveIpo, hasBiddingClosed, isOpenForBidding, nowIst } from '../../lib/ipoStatus'
 import { upsertIpoByIdentity } from '../../lib/ipoUpsert'
+import { isImportEligible, MIN_SYNC_GMP_PERCENT } from '../../lib/ipoEligibility'
+import { extractIpojiSlug } from '../../lib/ipoIdentity'
 import { formatShortDate } from '../../lib/formatDate'
 import { showToast } from '../../lib/toast'
 import { confirmDialog } from '../../lib/confirmDialog'
@@ -80,25 +82,6 @@ interface ImportDetail {
   // mid-bidding. See lib/ipoUpsert.ts for why this must come from here,
   // not be re-derived from the candidate's own source_url.
   ipoji_slug: string | null
-}
-
-// 10% floor (raised from 7%, matching LOW_GMP_THRESHOLD's own cutoff below)
-// — an IPO ipoji already shows running below this isn't worth tracking, so
-// it's excluded at the same choke point every import path goes through
-// (quick-sync's auto-eligible filter, the manual "Select all eligible"
-// button, and saveOne's own skip check for a manually-checked low-GMP
-// candidate). Unparseable/missing GMP text is left eligible — this only
-// excludes a GMP that's actually known to be low, not one ipoji hasn't
-// published yet. Kept as its own constant rather than merged into
-// LOW_GMP_THRESHOLD — same number today, but a different rule (sync
-// eligibility vs. a save-time warning) that could reasonably diverge again.
-const MIN_SYNC_GMP_PERCENT = 10
-
-function isEligible(c: ImportCandidate): boolean {
-  if (c.open_date == null || c.close_date == null || c.lot_size == null) return false
-  const gmpPercent = parseGmpPercent(c.gmp)
-  if (gmpPercent != null && gmpPercent < MIN_SYNC_GMP_PERCENT) return false
-  return true
 }
 
 function deriveStatus(ipo: Ipo): { label: string; badge: string } {
@@ -358,7 +341,7 @@ export function IposPage() {
         skipped++
       } else {
         saved++
-        warnIfLowGmp(c.company_name, c.gmp)
+        if (!isAlreadyAdded(c)) warnIfLowGmp(c.company_name, c.gmp)
       }
       setBulkProgress((p) => ({ ...p, done: p.done + 1 }))
     }
@@ -481,7 +464,12 @@ export function IposPage() {
     reportOptimisticFailure(result, `Couldn't ${archived ? 'archive' : 'restore'} ${ipo.company_name}. Please try again.`)
   }
 
+  // By name, or by ipoji's slug so a renamed IPO still counts as saved.
   const existingNames = new Set(ipos.map((i) => i.company_name.toLowerCase()))
+  const existingSlugs = new Set(ipos.map((i) => i.ipoji_slug).filter(Boolean))
+  const isAlreadyAdded = (c: ImportCandidate) =>
+    existingNames.has(c.company_name.toLowerCase()) || existingSlugs.has(extractIpojiSlug(c.source_url))
+  const isEligible = (c: ImportCandidate) => isImportEligible(c, isAlreadyAdded(c))
   const visibleIpos = ipos.filter((i) => !i.is_archived)
   const archivedIpos = ipos.filter((i) => i.is_archived)
   // Three explicit sections, top to bottom: Live (currently open for
@@ -651,7 +639,7 @@ export function IposPage() {
                   <ImportCard
                     key={c.source_url}
                     candidate={c}
-                    alreadyAdded={existingNames.has(c.company_name.toLowerCase())}
+                    alreadyAdded={isAlreadyAdded(c)}
                     eligible={isEligible(c)}
                     checked={selected.has(c.source_url)}
                     onToggle={() => toggleSelected(c.source_url)}

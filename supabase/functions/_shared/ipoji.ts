@@ -152,6 +152,13 @@ async function fetchHtml(url: string): Promise<{ html: string; finalUrl: string 
   return { html: await res.text(), finalUrl: res.url }
 }
 
+// "Rumours (unofficial, unverified) : 17-18(7%)" -> "GMP: ₹17-18 (7%)", the
+// shape parseGmpPercent and the rest of the app already read.
+export function gmpFromFooter(text: string): string | null {
+  const m = text.replace(/\s+/g, ' ').match(/rumou?rs\s*\([^)]*\)\s*:\s*₹?\s*(-?\d[\d.\s-]*?)\s*\(\s*(-?\d+(?:\.\d+)?\s*%)\s*\)/i)
+  return m ? `GMP: ₹${m[1]} (${m[2]})` : null
+}
+
 export async function fetchListCandidates(source: string): Promise<Candidate[]> {
   const url = SOURCES[source in SOURCES ? source : 'current']
   const { html } = await fetchHtml(url)
@@ -205,8 +212,15 @@ export async function fetchListCandidates(source: string): Promise<Candidate[]> 
         const n = Number(value.replace(/[^\d]/g, ''))
         if (!Number.isNaN(n) && n > 0) lot_size = n
       }
-      if (label === 'Exp. Premium') gmp = `GMP: ${value}`
       if (label === 'Issue Size') issue_size = value
+    }
+
+    // ipoji dropped its "Exp. Premium" stat; the grey market figure is now a
+    // footer line, one of possibly several rotating messages.
+    // deno-lint-ignore no-explicit-any
+    for (const line of Array.from(el.querySelectorAll('.ipo-card-footer-text')) as any[]) {
+      gmp = gmpFromFooter(line.textContent ?? '')
+      if (gmp) break
     }
 
     const onclick = el.getAttribute('onclick') ?? ''

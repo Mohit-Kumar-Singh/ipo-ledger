@@ -7,10 +7,14 @@
 // allotment date, or registrar this app already knew with a blank. Same
 // reasoning allotment_out has always been omitted rather than nulled.
 //
-// Deliberately not covered: gmp_notes (live data — a stale GMP is worse
-// than none), and price/lot/open/close dates (always present, or the
-// candidate isn't eligible to sync at all).
+// gmp_notes is kept too: ipoji stops showing it once an IPO moves on, and a
+// change to its page markup once blanked every saved GMP. The edit form
+// writes directly, so an admin can still clear it by hand.
+//
+// Deliberately not covered: price/lot/open/close dates (always present, or
+// the candidate isn't eligible to sync at all).
 const KEEP_EXISTING_WHEN_EMPTY = [
+  'gmp_notes',
   'allotment_date',
   'listing_date',
   'issue_size',
