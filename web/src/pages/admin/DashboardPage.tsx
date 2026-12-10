@@ -18,6 +18,7 @@ import { useAuth } from '../../contexts/AuthContext'
 import { Skeleton } from '../../components/PageSpinner'
 import { IpoDashboardCard } from '../../components/IpoDashboardCard'
 import { HoverCard } from '../../components/HoverCard'
+import { DashboardSellRow } from '../../components/DashboardSellRow'
 import { bidCutoffMs, isLiveIpo, nowIst } from '../../lib/ipoStatus'
 import { parseGmpPercent } from '../../lib/ipoGmp'
 import { showToast } from '../../lib/toast'
@@ -154,6 +155,9 @@ interface DashboardData {
   closingToday: Ipo[]
   pendingMandate: AllotmentBoardRow[]
   allottedNotSold: AllotmentBoardRow[]
+  // Ticked sold on the Allotment board but no price yet — left out of every
+  // money figure until one is entered.
+  soldWithoutPrice: AllotmentBoardRow[]
   attribution: IpoAttribution[]
   ipoProgress: IpoProgress[]
   highGmpAlerts: HighGmpAlert[]
@@ -964,6 +968,7 @@ export function DashboardPage() {
       closingToday: allIposData.filter((i) => i.close_date === todayStr).sort((a, b) => a.company_name.localeCompare(b.company_name)),
       pendingMandate: actionablePendingMandate,
       allottedNotSold: boardRows.filter((r) => r.status === 'ALLOTTED' || r.status === 'PARTIALLY_SOLD'),
+      soldWithoutPrice: boardRows.filter((r) => r.status === 'SOLD' && r.sell_price == null),
       attribution: computeIpoAttribution(scopedRows, nameById).sort((a, b) => b.openDate.localeCompare(a.openDate)),
       ipoProgress,
       highGmpAlerts,
@@ -1075,6 +1080,17 @@ export function DashboardPage() {
         if (priceData?.prices) setParentPrices((prev) => ({ ...prev, ...priceData.prices }))
       })
   }, [data?.ipoProgress])
+
+  // After a sale is saved: drop every cache the sale feeds, then wait for the
+  // Dashboard's own refetch so the row and tiles change together.
+  async function refreshAfterSale(applicationId: string) {
+    await Promise.all(
+      [queryKeys.allotmentBoard, queryKeys.ipos, queryKeys.payoutsLocal, ['applicationSells', applicationId]].map(
+        (queryKey) => queryClient.invalidateQueries({ queryKey }),
+      ),
+    )
+    await queryClient.invalidateQueries({ queryKey: dashboardQueryKey })
+  }
 
   if (loading || !data) return <DashboardSkeleton />
 
@@ -1292,16 +1308,15 @@ export function DashboardPage() {
         </Section>
 
         <Section title="Allotted, not yet sold" empty="Nothing outstanding">
-          {sortedAllottedNotSold.map((r) => (
-            <Row key={r.application_id} initial={r.holder_name[0]} tone="warning" to="/allotment">
-              <span className="font-medium" style={{ color: 'var(--ink-primary)' }}>
-                {r.holder_name}
-              </span>
-              <span style={{ color: 'var(--ink-muted)' }}>
-                {firstIpoWord(r.company_name)} · listing{' '}
-                {r.listing_date ? formatOrdinalDate(r.listing_date, { weekday: 'long' }) : '—'}
-              </span>
-            </Row>
+          {[...sortedAllottedNotSold, ...data.soldWithoutPrice].map((r) => (
+            <DashboardSellRow
+              key={r.application_id}
+              row={r}
+              isAdmin={isAdmin}
+              userId={profile?.id}
+              profileName={profile?.full_name ?? ''}
+              onSaved={refreshAfterSale}
+            />
           ))}
         </Section>
 

@@ -17,8 +17,9 @@ import { summariseSells, trancheSplit, partialPositionSplit, partialPayoutMessag
 import { nowIst } from '../../lib/ipoStatus'
 import { parseGmpPercent } from '../../lib/ipoGmp'
 import { firstIpoWord } from '../../lib/ipoDisplayName'
-import { sameIdentity } from '../../lib/applicationAttribution'
-import { SaleAmountField, sellPricePerShareFromEntry } from '../../components/SaleAmountField'
+import { SoldForm, sellPricePerShareFrom, type SoldFormState } from '../../components/SoldForm'
+import { Stat } from '../../components/Stat'
+import { canMarkSold, defaultSplitWithFunder, saveSalePrice } from '../../lib/markSold'
 import { ActionMenu, type ActionMenuItem } from '../../components/ActionMenu'
 import { SearchIcon, PaperAirplaneIcon, CommentDiscussionIcon, CheckCircleFillIcon, FileCheckIcon, UndoIcon, LinkExternalIcon, SortAscIcon } from '@primer/octicons-react'
 import type {
@@ -128,21 +129,6 @@ function StatusBadge({ status }: { status: ApplicationStatus }) {
 const NSE_VERIFY_BIDS_URL = 'https://www.nseindia.com/invest/check-trades-bids-verify-ipo-bids'
 
 type AllottedNotif = Pick<Notification, 'id' | 'status' | 'to_phone' | 'template_name' | 'variables'>
-
-// Sale entry supports two equivalent ways in: a per-share price (with share
-// count/invested amount shown as reference) or the total payout received —
-// whichever's easier to type in from the broker's contract note. Both funnel
-// into the same stored per-share `sell_price`.
-interface SoldFormState {
-  mode: 'total' | 'perShare'
-  sellPrice: string
-  totalPayout: string
-  split: boolean
-}
-
-function sellPricePerShareFrom(form: SoldFormState, row: AllotmentBoardRow): number {
-  return sellPricePerShareFromEntry(form.mode, form.sellPrice, form.totalPayout, row.lot_size * row.lots)
-}
 
 // "18 Aug" — day + short month, no ordinal suffix (unlike formatOrdinalDate
 // elsewhere in this app) — this is a compact card summary line, not prose.
@@ -420,7 +406,7 @@ export function AllotmentBoardPage() {
   // update silently matched zero rows under RLS — no error, the board just
   // reloaded showing the same unchanged status.
   function canMark(row: AllotmentBoardRow): boolean {
-    return isAdmin || row.demat_linked_user_id === profile?.id
+    return canMarkSold(row, isAdmin, profile?.id)
   }
 
   // Only APPLIED rows this viewer can actually mark carry a checkbox at all
@@ -467,16 +453,7 @@ export function AllotmentBoardPage() {
     setSelected((s) => (s.size === selectableIds.length ? new Set() : new Set(selectableIds)))
   }
 
-  // Default the profit split to "on" when the funder isn't the person doing
-  // the accounting — admin can still flip it either way. sameIdentity
-  // (fuzzy — first-token prefix), not namesMatch (exact) — this compares
-  // against profile.full_name specifically, a formal registered name a
-  // bank/UPI account's own holder_name routinely shortens ("Mohit" vs
-  // "Mohit Kumar Singh"); the exact comparison missed that real case and
-  // defaulted this ON for a genuinely self-funded sale, same root cause as
-  // computeProfitSplit's own isFunderSelf fix (lib/profitSplit.ts).
-  const defaultSplit = (row: AllotmentBoardRow) =>
-    !!row.bank_account_holder_name && !sameIdentity(row.bank_account_holder_name, profile?.full_name ?? '')
+  const defaultSplit = (row: AllotmentBoardRow) => defaultSplitWithFunder(row, profile?.full_name ?? '')
 
   // The card's tick is an on/off "sold" switch — status only; the price
   // comes later from the "⋯" menu (openSoldForm). A SOLD row with no
@@ -600,16 +577,11 @@ export function AllotmentBoardPage() {
     const perShare = form ? sellPricePerShareFrom(form, row) : 0
     if (!form || !perShare) return
     setSavingSold(row.application_id)
-    await supabase
-      .from('applications')
-      .update({
-        sell_price: Math.round(perShare * 100) / 100,
-        status: 'SOLD',
-        split_profit_with_funder: form.split,
-      })
-      .eq('id', row.application_id)
+    const error = await saveSalePrice(row, perShare, form.split)
     setSavingSold(null)
-    closeSoldForm(row.application_id)
+    // Keep the form (and what was typed) open when it didn't save.
+    if (error) showToast(error, 'critical')
+    else closeSoldForm(row.application_id)
     queryClient.invalidateQueries({ queryKey: queryKeys.allotmentBoard })
   }
 
@@ -1652,105 +1624,6 @@ function SoldPayoutsSection({
   )
 }
 
-function SoldForm({
-  row,
-  form,
-  onChange,
-  onCancel,
-  onSave,
-  saving,
-  profitPersonName,
-  isAdmin,
-}: {
-  row: AllotmentBoardRow
-  form: SoldFormState
-  onChange: (next: SoldFormState) => void
-  onCancel: () => void
-  onSave: () => void
-  saving: boolean
-  profitPersonName: string
-  isAdmin: boolean
-}) {
-  const shares = row.lot_size * row.lots
-  const preview = computeProfitSplit({
-    sellPricePerShare: sellPricePerShareFrom(form, row),
-    lotSize: row.lot_size,
-    lots: row.lots,
-    bidAmount: row.bid_amount ?? 0,
-    // Genuinely nullable — demat_accounts has no funder-visibility RLS
-    // policy, so a non-admin viewer's own copy of a row they didn't
-    // personally link (funded but don't own) can come back with this
-    // null, which without a fallback silently skipped the demat holder's
-    // cut in this preview.
-    cutPercent: row.profit_share_percent ?? 25,
-    dematHolderName: row.holder_name,
-    funderName: row.bank_account_holder_name,
-    profitPersonName,
-    splitWithFunder: effectiveSplitWithFunder(row, form.split),
-  })
-  const hasEntry = form.mode === 'total' ? Number(form.totalPayout) > 0 : Number(form.sellPrice) > 0
-
-  return (
-    <div className="mt-3 space-y-3 border-t pt-3" style={{ borderColor: 'var(--border)' }}>
-      <SaleAmountField
-        mode={form.mode}
-        onModeChange={(mode) => onChange({ ...form, mode })}
-        sellPrice={form.sellPrice}
-        onSellPriceChange={(sellPrice) => onChange({ ...form, sellPrice })}
-        totalPayout={form.totalPayout}
-        onTotalPayoutChange={(totalPayout) => onChange({ ...form, totalPayout })}
-        shares={shares}
-        invested={Math.round(row.bid_amount ?? 0)}
-        extra={
-          row.account_manager_case_type !== 'CASE_2' &&
-          preview.hasFunder &&
-          !preview.isFunderSelf && (
-            <label className="flex items-center gap-2 pb-2 text-xs" style={{ color: 'var(--ink-secondary)' }}>
-              <input
-                type="checkbox"
-                checked={form.split}
-                onChange={(e) => onChange({ ...form, split: e.target.checked })}
-              />
-              Split remaining 50/50 with {row.bank_account_holder_name}
-            </label>
-          )
-        }
-      />
-
-      {hasEntry && (
-        <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-4" style={{ color: 'var(--ink-secondary)' }}>
-          <Stat label="Total sold" value={preview.totalSoldAmount} />
-          <Stat label="Gross profit" value={preview.grossProfit} signed />
-          <Stat
-            label={`${payoutCutContact(row).name}'s cut (${row.profit_share_percent ?? 25}%)`}
-            value={preview.dematCutAmount}
-            note={preview.isDematHolderSelf ? 'self' : undefined}
-          />
-          {/* Admin-only — same reasoning as SoldBreakdown's own "Your share"
-              (below, post-save): preview.profitPersonShare is the admin's
-              own cut regardless of who's filling out this form, and the
-              account owner marking their own sale is a real, reachable
-              case here (canMark allows the demat owner, not just admin). */}
-          {isAdmin && <Stat label="Your share" value={preview.profitPersonShare} signed />}
-        </div>
-      )}
-
-      <div className="flex gap-3">
-        <button
-          onClick={onSave}
-          disabled={saving || !hasEntry}
-          className="btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
-        >
-          {saving ? 'Saving…' : 'Save'}
-        </button>
-        <button onClick={onCancel} className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-          Cancel
-        </button>
-      </div>
-    </div>
-  )
-}
-
 // Partial-sell ledger for one allotment (migration 0096). Sold in shares,
 // not lots. Adding/removing a tranche flips the parent row's status
 // (ALLOTTED -> PARTIALLY_SOLD -> SOLD) and, once fully sold, sets
@@ -2476,42 +2349,3 @@ function PayoutLine({
   )
 }
 
-function Stat({
-  label,
-  value,
-  note,
-  signed,
-  inline = false,
-}: {
-  label: string
-  value: number
-  note?: string
-  // 'Gross profit'/'Your share' can now genuinely go negative (a real
-  // loss) — colors green/red by sign instead of the flat neutral ink
-  // every other Stat (e.g. 'Total sold', which is never itself a
-  // profit/loss figure) still uses.
-  signed?: boolean
-  // Label and value on one line ("Total sold ₹12,000") instead of stacked.
-  inline?: boolean
-}) {
-  const valueStyle = { color: signed ? (value >= 0 ? 'var(--good)' : 'var(--critical)') : 'var(--ink-primary)' }
-  const amount = `₹${Math.round(value).toLocaleString('en-IN')}${note ? ` (${note})` : ''}`
-  if (inline) {
-    return (
-      <p className="whitespace-nowrap">
-        <span style={{ color: 'var(--ink-muted)' }}>{label}</span>{' '}
-        <span className="font-mono-ipo font-medium" style={valueStyle}>
-          {amount}
-        </span>
-      </p>
-    )
-  }
-  return (
-    <div>
-      <p style={{ color: 'var(--ink-muted)' }}>{label}</p>
-      <p className="font-medium" style={valueStyle}>
-        {amount}
-      </p>
-    </div>
-  )
-}
