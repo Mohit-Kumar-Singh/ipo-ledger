@@ -47,6 +47,7 @@ import {
   type IpoSettlementGroup,
 } from '../../lib/settlement'
 import { markSideSettled, logSettlementPayment, type SettleSide } from '../../lib/settlementActions'
+import { planSettleAll, type SettleAllPlan } from '../../lib/settleAll'
 import type {
   AllotmentBoardRow,
   SettlementPayment,
@@ -456,6 +457,60 @@ export function PayoutsPage() {
     showToast(kind === 'holder_to_admin' ? 'Marked as received.' : 'Marked as sent.', 'good')
     invalidatePayoutsData()
   }
+  const [settlingName, setSettlingName] = useState<string | null>(null)
+  // Everything with one person, both directions, in one go.
+  async function settleAll(name: string, plans: SettleAllPlan[]) {
+    const lines = plans.map((p) => {
+      const n = p.applicationIds.length
+      const on = n > 0 ? ` for ${n} IPO application${n === 1 ? '' : 's'}` : ''
+      return `${p.side === 'funder' ? 'you sent them' : 'you received'} ${rupees(p.total)}${on}`
+    })
+    const ok = await confirmDialog(
+      `Mark everything with ${name} as done? This records that ${lines.join(' and ')}. Only continue if the money has already moved.`,
+      { confirmLabel: 'Mark all done' },
+    )
+    if (!ok) return
+    setSettlingName(name)
+    let failure: string | null = null
+    for (const plan of plans) {
+      const kind: SettleSide = plan.side === 'funder' ? 'admin_to_funder' : 'holder_to_admin'
+      for (const id of plan.applicationIds) {
+        const card = settlementCards.find((c) => c.applicationId === id)
+        if (!card) continue
+        failure = (await markSideSettled(card, kind)).error
+        if (failure) break
+      }
+      // Only after every application landed, so a retry starts from true figures.
+      if (!failure && plan.adjustment) {
+        const { error } = await supabase.from('manual_transactions').insert({
+          person_name: name,
+          ...plan.adjustment,
+          side: plan.side,
+          note: 'Settle all: balances earlier payments',
+        })
+        if (error) failure = friendlyError(error)
+      }
+      if (failure) break
+    }
+    setSettlingName(null)
+    showToast(
+      failure ? `Not everything was marked done. ${failure} Check what's left and try again.` : `All settled with ${name}.`,
+      failure ? 'critical' : 'good',
+    )
+    invalidatePayoutsData()
+  }
+  // From the unfiltered nets, so a search never narrows what gets settled.
+  function settleAllPlansFor(name: string): SettleAllPlan[] {
+    const sides = [
+      ['funder', funderNets],
+      ['holder', holderNets],
+    ] as const
+    return sides.flatMap(([side, nets]) => {
+      const group = nets.find((g) => g.name === name)
+      const plan = group ? planSettleAll(side, group) : null
+      return plan ? [plan] : []
+    })
+  }
   const [openIpoRangeIds, setOpenIpoRangeIds] = useState<Set<string>>(new Set())
   function toggleIpoRangeOpen(ipoId: string) {
     setOpenIpoRangeIds((s) => {
@@ -764,6 +819,8 @@ export function PayoutsPage() {
                 emptyLabel={search ? `No one to pay matches "${search}".` : 'Nothing to send right now.'}
                 settleKind="admin_to_funder"
                 markingKey={markingSettled}
+                settlingName={settlingName}
+                onSettleAll={(name) => settleAll(name, settleAllPlansFor(name))}
                 onMarkSettled={(applicationId) => markCardSettled(applicationId, 'admin_to_funder')}
                 lineFor={(applicationId) => payoutLineByKey.get(`${applicationId}:admin_to_funder`)}
                 personLink={(name) => `/payouts/funder/${encodeURIComponent(name)}`}
@@ -784,6 +841,8 @@ export function PayoutsPage() {
                 emptyLabel={search ? `No one who owes you matches "${search}".` : 'Nothing to collect right now.'}
                 settleKind="holder_to_admin"
                 markingKey={markingSettled}
+                settlingName={settlingName}
+                onSettleAll={(name) => settleAll(name, settleAllPlansFor(name))}
                 onMarkSettled={(applicationId) => markCardSettled(applicationId, 'holder_to_admin')}
                 lineFor={(applicationId) => payoutLineByKey.get(`${applicationId}:holder_to_admin`)}
                 fix={{
@@ -1072,6 +1131,8 @@ function SettlementPartyList({
   lineFor,
   personLink,
   fix,
+  onSettleAll,
+  settlingName,
 }: {
   title: string
   groups: SettlementPartyGroup[]
@@ -1098,6 +1159,9 @@ function SettlementPartyList({
   // entries behind the overpayment (editable in place) and a prefilled
   // "Log money returned". Omitted for the estimate lists.
   fix?: OverpaidFixProps
+  // Marks everything with this person (both lists) done after one confirm.
+  onSettleAll?: (name: string) => void
+  settlingName?: string | null
 }) {
   const [fixOpenFor, setFixOpenFor] = useState<string | null>(null)
   // Only what's still owed counts toward the header total — an overpaid
@@ -1155,6 +1219,16 @@ function SettlementPartyList({
                       className="link-accent text-xs font-medium"
                     >
                       Message
+                    </button>
+                  )}
+                  {onSettleAll && g.total > SETTLED_EPSILON && (
+                    <button
+                      type="button"
+                      onClick={() => onSettleAll(g.name)}
+                      disabled={!!settlingName}
+                      className="link-accent text-xs font-medium disabled:opacity-50"
+                    >
+                      {settlingName === g.name ? 'Settling…' : 'Settle all'}
                     </button>
                   )}
                   {overpaid && fix && (
