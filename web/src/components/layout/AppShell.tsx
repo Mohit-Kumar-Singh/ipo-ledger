@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { m } from 'framer-motion'
 import {
@@ -90,6 +90,12 @@ export function AppShell() {
   })
   const [isFullscreen, setIsFullscreen] = useState(false)
   const location = useLocation()
+  // On phone/tablet the content scrolls inside this element, not the page (see
+  // .app-scroll), so a new screen has to be put back at the top by hand.
+  const scrollRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    scrollRef.current?.scrollTo(0, 0)
+  }, [location.pathname])
 
   useEffect(() => {
     try {
@@ -176,7 +182,7 @@ export function AppShell() {
   // paint over the z-index:-1 blobs below (negative z-index only escapes
   // sibling content, not its own containing block's background).
   return (
-    <div className="relative min-h-screen min-h-dvh lg:flex">
+    <div className="app-shell relative lg:flex lg:min-h-screen">
       {/* Ambient background blobs (Dashboard.dc.html reference) — fixed to
           the viewport (see .bg-blob), so no overflow-hidden wrapper is
           needed here — that was clipping .bg-blob's overflow when it was
@@ -492,7 +498,7 @@ export function AppShell() {
           directly with the clock/battery icons — confirmed via a real
           screenshot. pt-3 (mobile only, sm:pt-0) is a fixed floor under
           that env() value for exactly that gap. */}
-      <div className="safe-top min-w-0 flex-1 overflow-x-hidden">
+      <div ref={scrollRef} className="app-scroll safe-top min-w-0 flex-1 overflow-x-hidden">
         <main
           className="mx-auto max-w-6xl px-4 pt-6 sm:px-6 md:px-8 md:pt-8 lg:pb-8"
           // Extra bottom padding on phone/tablet so the fixed bottom tab bar
@@ -518,7 +524,7 @@ export function AppShell() {
           pill itself intercepts taps. Profile is the 5th tab (its avatar);
           everything not on the bar lives on the Profile page. */}
       <div
-        className="tabbar-fixed pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pt-8 lg:hidden"
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pt-8 lg:hidden"
         style={{
           paddingBottom: 'calc(env(safe-area-inset-bottom) + 0.5rem)',
           // Scroll-edge fade: content dims out behind the floating bar

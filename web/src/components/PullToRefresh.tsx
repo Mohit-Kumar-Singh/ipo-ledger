@@ -7,9 +7,9 @@ const TRIGGER_DISTANCE = 64
 const RESISTANCE = 0.45
 const MAX_PULL = 90
 
-// Wraps AppShell's scrollable route content — the whole app scrolls the
-// window/body (no inner overflow container, see AppShell's <main>), so this
-// tracks window.scrollY rather than the wrapper's own scrollTop. Default
+// Wraps AppShell's scrollable route content. On phone/tablet the scroller is
+// AppShell's .app-scroll container (the document itself doesn't scroll), so
+// "at the top" is read from that, not from this wrapper's own scrollTop. Default
 // onRefresh (a full reload) is deliberate: pages fetch their own data via
 // independent per-page effects/realtime channels, not a shared store one
 // gesture could re-trigger — a reload is the one refresh action guaranteed
@@ -24,7 +24,8 @@ export function PullToRefresh({ children, onRefresh }: { children: ReactNode; on
     if (!touchOnly.current || refreshing) return
     // Only arms the gesture when already at the very top — otherwise an
     // ordinary downward scroll mid-page would get hijacked into a pull.
-    if (window.scrollY > 0) return
+    const scroller = e.currentTarget.closest('.app-scroll')
+    if (window.scrollY > 0 || (scroller?.scrollTop ?? 0) > 0) return
     startY.current = e.touches[0].clientY
   }
 

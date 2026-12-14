@@ -43,13 +43,23 @@ body {
   overscroll-behavior-y: none;
   touch-action: pan-y;
 }
-/* Floating bottom tab bar: pin it to its own compositor layer so it doesn't
-   jitter or lag behind the page while the mobile URL bar collapses/expands. */
-.tabbar-fixed {
-  transform: translate3d(0, 0, 0);
-  -webkit-transform: translate3d(0, 0, 0);
-  will-change: transform;
-  backface-visibility: hidden;
+/* Phone/tablet shell: the page itself never scrolls; the content scrolls
+   inside .app-scroll. Mobile browsers move position:fixed chrome while the
+   document scrolls (URL bar collapsing, edge bounce), which dragged the
+   bottom tab bar up with it. With nothing for the document to scroll, the bar
+   has nothing to follow. Desktop (lg, sidebar, no tab bar) is unchanged. */
+@media (max-width: 1023px) {
+  .app-shell {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+  }
+  .app-scroll {
+    height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: none;
+    -webkit-overflow-scrolling: touch;
+  }
 }
 /* touch-action doesn't stop at the element it's set on — it also governs
    descendants unless THEY set their own — so the blanket pan-y above would
