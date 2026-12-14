@@ -37,7 +37,19 @@
 html,
 body {
   overscroll-behavior-x: none;
+  /* No rubber-band at the page edges: on iOS the bounce drags position:fixed
+     chrome (the bottom tab bar) up/down with the content. Pull-to-refresh is
+     our own (PullToRefresh.tsx), so the native bounce isn't needed. */
+  overscroll-behavior-y: none;
   touch-action: pan-y;
+}
+/* Floating bottom tab bar: pin it to its own compositor layer so it doesn't
+   jitter or lag behind the page while the mobile URL bar collapses/expands. */
+.tabbar-fixed {
+  transform: translate3d(0, 0, 0);
+  -webkit-transform: translate3d(0, 0, 0);
+  will-change: transform;
+  backface-visibility: hidden;
 }
 /* touch-action doesn't stop at the element it's set on — it also governs
    descendants unless THEY set their own — so the blanket pan-y above would

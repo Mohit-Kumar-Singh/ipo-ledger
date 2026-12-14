@@ -176,7 +176,7 @@ export function AppShell() {
   // paint over the z-index:-1 blobs below (negative z-index only escapes
   // sibling content, not its own containing block's background).
   return (
-    <div className="relative min-h-screen lg:flex">
+    <div className="relative min-h-screen min-h-dvh lg:flex">
       {/* Ambient background blobs (Dashboard.dc.html reference) — fixed to
           the viewport (see .bg-blob), so no overflow-hidden wrapper is
           needed here — that was clipping .bg-blob's overflow when it was
@@ -518,7 +518,7 @@ export function AppShell() {
           pill itself intercepts taps. Profile is the 5th tab (its avatar);
           everything not on the bar lives on the Profile page. */}
       <div
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pt-8 lg:hidden"
+        className="tabbar-fixed pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pt-8 lg:hidden"
         style={{
           paddingBottom: 'calc(env(safe-area-inset-bottom) + 0.5rem)',
           // Scroll-edge fade: content dims out behind the floating bar
