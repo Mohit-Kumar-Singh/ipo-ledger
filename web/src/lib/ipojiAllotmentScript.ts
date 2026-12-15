@@ -70,6 +70,32 @@ export const ALLOTMENT_SCRIPT = `(async () => {
   const mainEl = () => document.querySelector('main') || document.body;
   const readLines = () => (mainEl().innerText || '').split(NL).map((s) => s.trim()).filter(Boolean);
 
+  // Phones freeze this page when you switch apps or lock the screen. Running
+  // this again while an earlier run is still waiting takes over from it.
+  const runId = (window.__ipojiAllotRun || 0) + 1;
+  window.__ipojiAllotRun = runId;
+  const superseded = () => window.__ipojiAllotRun !== runId;
+  const inbox = window.__IPOJI_INBOX;
+  const send = async (list, leaving) => {
+    const body = JSON.stringify({ key: inbox.key, rows: list });
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
+    try {
+      const res = await fetch(inbox.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body,
+        signal: ctl.signal,
+        keepalive: leaving && body.length < 50000,
+      });
+      return res.ok;
+    } catch (e) {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   document.querySelectorAll('#__ipojiAllotBox,#__ipojiAllotResult').forEach((el) => el.remove());
   let stopRequested = false;
   const box = document.createElement('div');
@@ -89,12 +115,49 @@ export const ALLOTMENT_SCRIPT = `(async () => {
     return;
   }
 
+  // Keep the screen from switching itself off while ipoji checks each account.
+  let wakeLock = null;
+  let finished = false;
+  async function keepAwake() {
+    try {
+      if (finished || wakeLock || typeof navigator === 'undefined' || !navigator.wakeLock) return;
+      const lock = await navigator.wakeLock.request('screen');
+      if (finished) { lock.release(); return; }
+      wakeLock = lock;
+      lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+    } catch (e) { /* not supported, or the battery saver said no */ }
+  }
+  // On leaving the page, send the accounts ipoji has already decided, so they
+  // are not lost if the phone throws the page away.
+  const onVisibility = () => {
+    if (document.visibilityState !== 'hidden') { keepAwake(); return; }
+    if (!inbox || superseded()) return;
+    const lines = readLines();
+    const now = readProgress(lines);
+    if (!now) return;
+    const decided = parseRows(lines, now.endIdx, now.ipo).filter((r) => r.result === 'ALLOTTED' || r.result === 'NOT_ALLOTTED');
+    if (decided.length > 0) send(decided, true);
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+  const leave = () => {
+    finished = true;
+    document.removeEventListener('visibilitychange', onVisibility);
+    if (wakeLock) wakeLock.release().catch(() => {});
+  };
+  keepAwake();
+
   let lastChecked = -1;
   let lastChange = Date.now();
+  let lastLook = Date.now();
   let stoppedReason = '';
   for (;;) {
+    if (superseded()) { leave(); return; }
+    // A long gap between looks means the phone had frozen the page - that time
+    // does not count as ipoji being stuck.
+    if (Date.now() - lastLook > 10000) lastChange = Date.now();
+    lastLook = Date.now();
     progress = readProgress(readLines()) || progress;
-    setStatus(progress.ipo + ': checked ' + progress.checked + ' of ' + progress.total + '.');
+    setStatus(progress.ipo + ': checked ' + progress.checked + ' of ' + progress.total + '. Keep this page open - it pauses if you switch apps or lock the phone.');
     if (progress.checked !== lastChecked) { lastChecked = progress.checked; lastChange = Date.now(); }
     if (progress.checked >= progress.total) break;
     if (stopRequested) { stoppedReason = 'Stopped early.'; break; }
@@ -114,17 +177,15 @@ export const ALLOTMENT_SCRIPT = `(async () => {
     (counts.NO_RECORD || 0) + ' no record, ' + (counts.PENDING || 0) + ' still pending, ' + (counts.UNKNOWN || 0) + ' unrecognised.' +
     (stoppedReason ? ' ' + stoppedReason : '');
 
+  leave();
   let sentToApp = '';
-  const inbox = window.__IPOJI_INBOX;
   if (inbox && rows.length > 0) {
-    try {
-      const res = await fetch(inbox.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
-        body: JSON.stringify({ key: inbox.key, rows }),
-      });
-      sentToApp = res.ok ? 'ok' : 'fail';
-    } catch (e) { sentToApp = 'fail'; }
+    let ok = false;
+    for (let n = 1; n <= 3 && !ok; n++) {
+      if (n > 1) await sleep(1000 * n);
+      ok = await send(rows, false);
+    }
+    sentToApp = ok ? 'ok' : 'fail';
   }
 
   const json = JSON.stringify(rows);

@@ -37,9 +37,12 @@ export async function loadIpojiInboxRows(id: string): Promise<unknown[]> {
   return Array.isArray(data.rows) ? data.rows : []
 }
 
-export async function clearIpojiInbox(): Promise<void> {
+// The script sends several times in one run (each delivery holds everything
+// read so far), so clear only up to the one that was dealt with.
+export async function clearIpojiInbox(upTo?: string): Promise<void> {
   // RLS scopes this to the caller's own rows.
-  await supabase.from('ipoji_inbox').delete().gte('created_at', '1970-01-01')
+  const all = supabase.from('ipoji_inbox').delete().gte('created_at', '1970-01-01')
+  await (upTo ? all.lte('created_at', upTo) : all)
 }
 
 // Replaces the admin's personal bookmarklet key with a new one: every bookmark

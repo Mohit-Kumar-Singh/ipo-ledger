@@ -95,11 +95,29 @@ interface Site {
   inbox?: { status: number } | 'throw'
 }
 
-async function runSync(site: Site, withInbox = false) {
+// What a phone does to the page: lets a test switch away and back.
+function fakePhone() {
+  const listeners = new Set<() => void>()
+  const doc = {
+    visibilityState: 'visible',
+    addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+    removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+  }
+  const show = (state: 'visible' | 'hidden') => {
+    doc.visibilityState = state
+    for (const fn of [...listeners]) fn()
+  }
+  return { doc, listeners, show }
+}
+
+async function runSync(
+  site: Site,
+  withInbox = false,
+  { ls = {}, phone = fakePhone(), wakeLock }: { ls?: Record<string, string>; phone?: ReturnType<typeof fakePhone>; wakeLock?: unknown } = {},
+) {
   const requested: string[] = []
   const posts: { url: string; body: any }[] = []
   const logs: unknown[][] = []
-  const ls: Record<string, string> = {}
   const origin = 'https://www.ipoji.com'
   const fakeFetch = async (url: string, init?: { method?: string; body?: string }) => {
     if (init?.method === 'POST') {
@@ -117,14 +135,14 @@ async function runSync(site: Site, withInbox = false) {
     }
     return { ok: true, status: 200, url, text: async () => html(page) }
   }
-  const document = {
+  const document = Object.assign(phone.doc, {
     createElement: () => stub(),
     body: stub(),
     head: stub(),
     querySelectorAll: () => [],
     getElementById: () => stub(),
     querySelector: () => stub(),
-  }
+  })
   const win: any = {}
   if (withInbox) win.__IPOJI_INBOX = { url: 'https://example.test/functions/v1/ipoji-inbox', key: 'test-key' }
   const run = new Function(
@@ -135,7 +153,8 @@ async function runSync(site: Site, withInbox = false) {
     document, win, { origin, href: origin + '/bids' },
     { getItem: (k: string) => ls[k] ?? null, setItem: (k: string, v: string) => { ls[k] = v }, removeItem: (k: string) => { delete ls[k] } },
     fakeFetch, FakeDOMParser, { log: (...a: unknown[]) => logs.push(a), error() {} },
-    (fn: () => void) => { fn(); return 0 }, { clipboard: { writeText: async () => {} } }, () => true,
+    // Short waits run at once; the 20 second request time-out never fires.
+    (fn: () => void, ms = 0) => { if (ms < 10000) fn(); return 0 }, { clipboard: { writeText: async () => {} }, wakeLock }, () => true,
   )
   const finished = logs.find((l) => l[0] === '[ipoji auto] FINISHED')
   return {
@@ -145,6 +164,7 @@ async function runSync(site: Site, withInbox = false) {
     total: finished?.[3] as number,
     errors: finished?.[5] as number,
     stored: Object.values(JSON.parse(ls.ipojiAccumV1 ?? '{}')) as any[],
+    ls,
   }
 }
 
@@ -224,18 +244,106 @@ describe('applications script, end to end (fake ipoji)', () => {
     })
     expect(r.total).toBe(10)
     expect(r.errors).toBe(1)
-    expect(r.reason).toMatch(/failed .*HTTP 500.*saved/)
+    expect(r.reason).toMatch(/page 2 could not be read.*saved/)
+    expect(r.requested.filter((p) => p === '/bids?currentIndex=1')).toHaveLength(4)
   })
 
   it('still finishes (and shows the copy box) when the inbox send fails', async () => {
     const r = await runSync({ pages: { '/bids': many(1, 2) }, inbox: 'throw' }, true)
-    expect(r.posts).toHaveLength(1)
+    expect(r.posts).toHaveLength(3) // tried three times
     expect(r.total).toBe(2)
+    expect(r.ls.ipojiRunV1).toBeDefined() // so the next tap picks it up
   })
 
   it('does not post to the inbox when there are no rows', async () => {
     const r = await runSync({ pages: { '/bids': [] } }, true)
     expect(r.posts).toHaveLength(0)
+  })
+})
+
+describe('applications script on a phone: switching away, locking, reloading', () => {
+  const page = (orders: Record<string, string>[]) => (url: string) => ({ ok: true, status: 200, url, body: html(orders) })
+
+  it('waits while the phone is away and retries the cut-off page without counting it as a failure', async () => {
+    const phone = fakePhone()
+    let calls = 0
+    const r = await runSync(
+      {
+        pages: {
+          '/bids': many(1, 10),
+          '/bids?currentIndex=1': (url) => {
+            if (++calls === 1) {
+              phone.show('hidden')
+              queueMicrotask(() => phone.show('visible'))
+              throw new TypeError('Load failed')
+            }
+            return page(many(11, 4))(url)
+          },
+        },
+      },
+      true,
+      { phone },
+    )
+    expect(r.errors).toBe(0)
+    expect(r.total).toBe(14)
+    // What had been read was sent the moment the phone was left, then the rest.
+    expect(r.posts.map((p) => p.body.rows.length)).toEqual([10, 14])
+  })
+
+  it('sends rows in growing batches during a long run', async () => {
+    const pages: Site['pages'] = { '/bids': many(1, 3) }
+    for (let i = 0; i < 7; i++) pages['/bids/past' + (i ? `?pastIndex=${i}` : '')] = many(100 + i * 10, i === 6 ? 2 : 10)
+    const r = await runSync({ pages }, true)
+    expect(r.posts.map((p) => p.body.rows.length)).toEqual([43, 65])
+    expect(r.ls.ipojiRunV1).toBeUndefined()
+  })
+
+  it('carries on from the saved past page when run again, without duplicates', async () => {
+    const past = (i: number) => many(100 + i * 10, 10, { orderType: 'past' })
+    const pages: Site['pages'] = { '/bids': many(1, 3), '/bids/past': past(0), '/bids/past?pastIndex=1': past(1), '/bids/past?pastIndex=2': past(2) }
+    const broken = { ...pages, '/bids/past?pastIndex=2': () => ({ ok: false, status: 500, url: 'x', body: '' }) }
+    const first = await runSync({ pages: broken })
+    expect(first.total).toBe(23)
+
+    const second = await runSync({ pages }, false, { ls: first.ls })
+    // Current bids again, then one page back from where it stopped.
+    expect(second.requested).toEqual(['/bids', '/bids/past?pastIndex=1', '/bids/past?pastIndex=2', '/bids/past?pastIndex=3'])
+    expect(second.total).toBe(33)
+    expect(new Set(second.stored.map((x) => x.appNumber)).size).toBe(33)
+    expect(second.ls.ipojiRunV1).toBeUndefined()
+  })
+
+  it('only has to resend when everything was read but the send failed', async () => {
+    const pages: Site['pages'] = { '/bids': many(1, 2), '/bids/past': many(100, 4, { orderType: 'past' }) }
+    const first = await runSync({ pages, inbox: 'throw' }, true)
+    const second = await runSync({ pages }, true, { ls: first.ls })
+    expect(second.requested).toEqual(['/bids'])
+    expect(second.posts).toHaveLength(1)
+    expect(second.posts[0].body.rows).toHaveLength(6)
+  })
+
+  it('starts over when the unfinished run is more than an hour old', async () => {
+    const ls = {
+      ipojiAccumV1: JSON.stringify({ old: { appNumber: 'old' } }),
+      ipojiRunV1: JSON.stringify({ savedAt: Date.now() - 2 * 3600000, pastPage: 3, pastDone: false }),
+    }
+    const r = await runSync({ pages: { '/bids': many(1, 2) } }, false, { ls })
+    expect(r.requested).toEqual(['/bids', '/bids/past'])
+    expect(r.total).toBe(2)
+  })
+
+  it('holds the screen awake while running and lets go afterwards', async () => {
+    const events: string[] = []
+    const wakeLock = {
+      request: async () => {
+        events.push('on')
+        return { addEventListener() {}, release: async () => { events.push('off') } }
+      },
+    }
+    const phone = fakePhone()
+    await runSync({ pages: { '/bids': many(1, 2) } }, false, { phone, wakeLock })
+    expect(events).toEqual(['on', 'off'])
+    expect(phone.listeners.size).toBe(0)
   })
 })
 
@@ -246,21 +354,23 @@ interface AllotAccount {
   pan: string
   status: string
 }
-async function runAllot(opts: { frames: string[][]; inbox?: boolean }) {
+async function runAllot(opts: { frames: string[][]; inbox?: boolean; phone?: ReturnType<typeof fakePhone>; onRead?: (n: number) => void }) {
   const posts: any[] = []
   let readCount = 0
   const main = {
     get innerText() {
+      opts.onRead?.(readCount)
       const frame = opts.frames[Math.min(readCount++, opts.frames.length - 1)]
       return frame.join(String.fromCharCode(10))
     },
   }
-  const document = {
+  const phone = opts.phone ?? fakePhone()
+  const document = Object.assign(phone.doc, {
     createElement: () => stub(),
     body: stub(),
     querySelector: (sel: string) => (sel === 'main' ? main : stub()),
     querySelectorAll: () => [],
-  }
+  })
   const win: any = opts.inbox ? { __IPOJI_INBOX: { url: 'https://example.test/inbox', key: 'k' } } : {}
   const run = new Function('document', 'window', 'fetch', 'console', 'setTimeout', 'navigator', 'return ' + ALLOTMENT_SCRIPT)
   await run(
@@ -308,6 +418,21 @@ describe('allotment script, end to end (fake ipoji)', () => {
       ['Avinash', 'NO_RECORD'],
     ])
     expect(rows.every((x: any) => x.kind === 'allotment' && x.ipo === 'HD FIRE PROTECT LIMITED')).toBe(true)
+  })
+
+  it('sends the decided accounts when the phone is left mid-check, then the full list', async () => {
+    const phone = fakePhone()
+    const half = allotPage(1, 3, [accounts[0], { ...accounts[1], status: '' }, { ...accounts[2], status: '' }])
+    const r = await runAllot({
+      inbox: true,
+      phone,
+      frames: [half, half, half, allotPage(3, 3, accounts)],
+      onRead: (n) => {
+        if (n === 1) queueMicrotask(() => phone.show('hidden'))
+      },
+    })
+    expect(r.posts.map((p: any) => p.rows.map((x: any) => x.applicant))).toEqual([['Amit'], ['Amit', 'Anshit', 'Avinash']])
+    expect(phone.listeners.size).toBe(0)
   })
 
   it('does nothing (and does not post) when no IPO has been selected on the page', async () => {

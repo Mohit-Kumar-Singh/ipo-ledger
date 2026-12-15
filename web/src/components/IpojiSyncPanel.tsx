@@ -44,9 +44,16 @@ import type { BankAccount, DematAccount, Ipo, MandateStatus } from '../types/dat
 // iframe (not the visible tab) to reload, and repeats. The outer script's
 // execution context never navigates, so it survives the whole run. Progress
 // merges into a localStorage accumulator (keyed by ipoji's own application
-// number) so a manual Stop mid-run still keeps everything scraped so far;
-// each run starts by clearing that accumulator first, since this script is
-// meant to complete a whole pass in one go, not merge across separate runs.
+// number) so a manual Stop mid-run still keeps everything scraped so far.
+//
+// Phones freeze a page's JavaScript a few seconds after you switch apps or
+// lock the screen, and may reload the tab later. Nothing on a web page can
+// prevent that, so the script is built to survive it: it holds a screen wake
+// lock (stops AUTO-lock only), waits and retries a request that was cut off,
+// sends what it has to the inbox as it goes (each send holds every row so
+// far, so the newest one is always complete), and, run again within an hour
+// after an unfinished pass, carries on from the saved past-bids page. A
+// finished and delivered pass clears that marker, so the next run is fresh.
 // Confirmed live that ipoji blocks navigator.clipboard writes outright (the
 // call just never resolves), so Copy falls back to auto-selecting a
 // textarea for a manual Ctrl+C when that happens. No ipoji credential ever
@@ -59,6 +66,9 @@ const SYNC_SCRIPT = `(async () => {
   const KEY = 'ipojiAccumV1';
   const MAX_AGE_DAYS = 21;
   const MAX_PAGES = 60;
+  const RUN_KEY = 'ipojiRunV1';
+  const RESUME_MS = 60 * 60 * 1000;
+  const SEND_EVERY_PAGES = 5;
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
   // Reads ipoji's own order data instead of clicking through the page: every
@@ -107,18 +117,106 @@ const SYNC_SCRIPT = `(async () => {
   }
   // --- helpers end
 
-  async function fetchCards(url) {
-    const res = await fetch(url, { credentials: 'same-origin' });
+  // A request cut off while the phone was away can hang for good, so every
+  // request gives up after 20 seconds and is tried again.
+  async function withTimeout(work) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
+    try { return await work(ctl.signal); } finally { clearTimeout(timer); }
+  }
+
+  const fetchCards = (url) => withTimeout(async (signal) => {
+    const res = await fetch(url, { credentials: 'same-origin', signal });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
     const cards = [...doc.querySelectorAll('.order-card-v2')]
       .map((c) => decodePayload(c.getAttribute('data-order-payload')))
       .filter(Boolean);
     return { cards, finalUrl: res.url };
+  });
+
+  // Running this again while an earlier run is still waiting takes over from it.
+  const runId = (window.__ipojiRun || 0) + 1;
+  window.__ipojiRun = runId;
+  const superseded = () => window.__ipojiRun !== runId;
+
+  const readSaved = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
+  const saved = readSaved(RUN_KEY);
+  const resuming = !!saved && Date.now() - saved.savedAt < RESUME_MS;
+  const store = (resuming && readSaved(KEY)) || {};
+  let pastPage = resuming ? saved.pastPage || 0 : 0;
+  let pastDone = resuming && !!saved.pastDone;
+  if (!resuming) { localStorage.removeItem(KEY); localStorage.removeItem(RUN_KEY); }
+  const save = () => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(store));
+      localStorage.setItem(RUN_KEY, JSON.stringify({ savedAt: Date.now(), pastPage, pastDone }));
+    } catch (e) { /* storage full or blocked - the rows are still in memory */ }
+  };
+
+  // Phone bookmarklet only (window.__IPOJI_INBOX is prefixed onto it by the
+  // app): rows go straight to the user's IPO Ledger inbox. Every send carries
+  // all rows read so far, so a later one simply replaces an earlier one.
+  const inbox = window.__IPOJI_INBOX;
+  const pending = new Set();
+  let delivered = '';
+  const snapshot = () => JSON.stringify(Object.values(store));
+  function post(rows, leaving) {
+    const body = '{"key":' + JSON.stringify(inbox.key) + ',"rows":' + rows + '}';
+    const sending = withTimeout((signal) => fetch(inbox.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body,
+      signal,
+      // Lets a small send finish even though the page is being left.
+      keepalive: leaving && body.length < 50000,
+    })).then((res) => {
+      if (res.ok) { delivered = rows; return 'ok'; }
+      return res.status === 401 ? 'refused' : 'failed';
+    }, () => 'failed');
+    pending.add(sending);
+    sending.then(() => pending.delete(sending));
+    return sending;
+  }
+  function checkpoint(leaving) {
+    if (!inbox) return;
+    const rows = snapshot();
+    if (rows !== '[]' && rows !== delivered) post(rows, leaving);
   }
 
-  let store = {};
-  localStorage.removeItem(KEY);
+  // Keep the screen from switching itself off while this runs.
+  let wakeLock = null;
+  let finished = false;
+  async function keepAwake() {
+    try {
+      if (finished || wakeLock || !navigator.wakeLock) return;
+      const lock = await navigator.wakeLock.request('screen');
+      if (finished) { lock.release(); return; }
+      wakeLock = lock;
+      lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+    } catch (e) { /* not supported, or the battery saver said no */ }
+  }
+
+  let hiddenCount = 0;
+  const waiting = [];
+  const isHidden = () => document.visibilityState === 'hidden';
+  const untilVisible = () => (isHidden() ? new Promise((r) => waiting.push(r)) : Promise.resolve());
+  const onVisibility = () => {
+    if (isHidden()) {
+      hiddenCount++;
+      if (!superseded()) { save(); checkpoint(true); }
+    } else {
+      keepAwake();
+      waiting.splice(0).forEach((r) => r());
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+  const leave = () => {
+    finished = true;
+    document.removeEventListener('visibilitychange', onVisibility);
+    if (wakeLock) wakeLock.release().catch(() => {});
+  };
+  keepAwake();
 
   document.querySelectorAll('#__ipojiAutoBox,#__ipojiAutoIframe,#__ipojiAccumBox,#__ipojiAccumStyle').forEach(el => el.remove());
 
@@ -136,7 +234,10 @@ const SYNC_SCRIPT = `(async () => {
     '<button id="__ipojiAutoStop" style="align-self:flex-start;padding:6px 14px;border-radius:8px;border:1px solid rgba(148,163,184,.22);background:#12151f;color:#e2e8f0;cursor:pointer;font-size:12px;font-weight:500;">Stop and show data scraped so far</button>';
   document.body.appendChild(statusBox);
   const msgEl = statusBox.querySelector('#__ipojiAutoMsg');
-  const setStatus = (msg) => { msgEl.textContent = msg; console.log('[ipoji auto]', msg); };
+  const setStatus = (msg) => {
+    msgEl.textContent = msg + String.fromCharCode(10) + 'Keep this page open. If you switch apps or lock the phone it pauses, and carries on when you come back.';
+    console.log('[ipoji auto]', msg);
+  };
   statusBox.querySelector('#__ipojiAutoStop').onclick = () => {
     stopRequested = true;
     setStatus('Stopping after the current page finishes.');
@@ -144,76 +245,114 @@ const SYNC_SCRIPT = `(async () => {
 
   let stoppedReason = '';
   let totalErrors = 0;
+  let pagesSinceSend = 0;
   const cutoff = Date.now() - MAX_AGE_DAYS * 86400000;
+  const seen = new Set();
   const sections = [
     { name: 'Current bids', path: '/bids', param: 'currentIndex', recentOnly: false },
     { name: 'Past bids', path: '/bids/past', param: 'pastIndex', recentOnly: true },
   ];
 
+  // Reads one page, sitting out any time the phone was away.
+  async function readPage(url) {
+    let fails = 0;
+    for (;;) {
+      await untilVisible();
+      const hidden = hiddenCount;
+      try {
+        return await fetchCards(url);
+      } catch (e) {
+        if (stopRequested || superseded()) throw e;
+        if (hidden !== hiddenCount) continue;
+        if (++fails >= 4) throw e;
+        setStatus('The connection dropped - trying again.');
+        await sleep(1000 * fails);
+      }
+    }
+  }
+
   try {
     for (const sec of sections) {
-      for (let i = 0; i < MAX_PAGES; i++) {
+      if (sec.recentOnly && pastDone) continue;
+      // Current bids are few and their status changes, so they are always read
+      // again. Past bids carry on from the saved page, one page back in case
+      // new bids pushed older ones along.
+      const from = sec.recentOnly ? Math.max(0, pastPage - 1) : 0;
+      for (let i = from; i < MAX_PAGES; i++) {
         if (stopRequested) { stoppedReason = 'Stopped manually - everything read before the stop is saved.'; break; }
-        setStatus(sec.name + ': page ' + (i + 1) + '. ' + Object.keys(store).length + ' stored so far.');
+        setStatus((resuming ? 'Carrying on from last time. ' : '') + sec.name + ': page ' + (i + 1) + '. ' + Object.keys(store).length + ' saved so far.');
         let page;
         try {
-          page = await fetchCards(location.origin + sec.path + (i === 0 ? '' : '?' + sec.param + '=' + i));
+          page = await readPage(location.origin + sec.path + (i === 0 ? '' : '?' + sec.param + '=' + i));
         } catch (e) {
           totalErrors++;
-          stoppedReason = sec.name + ' page ' + (i + 1) + ' failed (' + String(e) + '). Everything read before is saved.';
+          console.log('[ipoji auto] page failed', String(e));
+          stoppedReason = sec.name + ' page ' + (i + 1) + ' could not be read. Everything read before it is saved - run this again to carry on.';
           break;
         }
+        if (superseded()) { leave(); return; }
         if (i === 0 && page.cards.length === 0 && page.finalUrl.indexOf(sec.path) === -1) {
           stoppedReason = 'Not logged in to ipoji - log in there, then run this again.';
           break;
         }
-        if (page.cards.length === 0) break;
-        let added = 0;
+        let fresh = 0;
         let tooOld = 0;
         for (const p of page.cards) {
           const row = rowFromPayload(p);
           if (!row.appNumber) continue;
+          if (!seen.has(row.appNumber)) { seen.add(row.appNumber); fresh++; }
           if (sec.recentOnly) {
             const d = parsePlaced(p.placedAt);
             if (d && d.getTime() < cutoff) { tooOld++; continue; }
           }
-          if (!store[row.appNumber]) added++;
           store[row.appNumber] = row;
         }
-        localStorage.setItem(KEY, JSON.stringify(store));
-        if (page.cards.length < 10) break;
-        if (sec.recentOnly && tooOld === page.cards.length) break;
-        if (added === 0 && i > 0) break;
+        const last = page.cards.length < 10 ||
+          (sec.recentOnly && tooOld === page.cards.length) ||
+          (fresh === 0 && i > from) ||
+          i === MAX_PAGES - 1;
+        if (sec.recentOnly) { pastPage = i + 1; pastDone = last; }
+        save();
+        if (++pagesSinceSend >= SEND_EVERY_PAGES) { pagesSinceSend = 0; checkpoint(false); }
+        if (last) break;
         await sleep(150);
       }
       if (stoppedReason) break;
     }
   } catch (e) {
-    stoppedReason = 'Stopped on an error: ' + String(e) + '. Everything read before the error is still saved.';
+    console.log('[ipoji auto] stopped', String(e));
+    stoppedReason = 'Something went wrong. Everything read before it is saved - run this again to carry on.';
   }
+  if (superseded()) { leave(); return; }
+  const complete = !stoppedReason;
   if (!stoppedReason) stoppedReason = 'Read current bids and the last ' + MAX_AGE_DAYS + ' days of past bids.';
-
-  statusBox.remove();
 
   const total = Object.keys(store).length;
 
-  // Phone bookmarklet only (window.__IPOJI_INBOX is prefixed onto it by the
-  // app): send the result straight to the user's IPO Ledger inbox instead of
-  // making them copy and paste. The results box below still shows either way
-  // as a fallback if the send fails.
+  // The results box below still shows either way, as a fallback if the send
+  // fails.
   let sentToApp = '';
-  const inbox = window.__IPOJI_INBOX;
   if (inbox && total > 0) {
-    statusBox.remove();
-    try {
-      const res = await fetch(inbox.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
-        body: JSON.stringify({ key: inbox.key, rows: Object.values(store) }),
-      });
-      sentToApp = res.ok ? 'ok' : 'fail';
-    } catch (e) { sentToApp = 'fail'; }
+    setStatus('Sending ' + total + ' to your app.');
+    await Promise.all([...pending]);
+    const rows = snapshot();
+    let fails = 0;
+    let refused = false;
+    while (delivered !== rows && !refused && fails < 3) {
+      await untilVisible();
+      if (superseded()) { leave(); return; }
+      const hidden = hiddenCount;
+      const outcome = await post(rows, false);
+      if (outcome === 'refused') refused = true;
+      else if (outcome === 'failed' && hidden === hiddenCount && ++fails < 3) await sleep(1000 * fails);
+    }
+    sentToApp = delivered === rows ? 'ok' : refused ? 'refused' : 'fail';
   }
+  leave();
+  statusBox.remove();
+  // Done and delivered: the next run starts fresh.
+  if (complete && (sentToApp === 'ok' || !inbox || total === 0)) localStorage.removeItem(RUN_KEY);
+  else save();
   const statusCounts = {};
   for (const r of Object.values(store)) statusCounts[r.status] = (statusCounts[r.status] || 0) + 1;
 
@@ -260,8 +399,12 @@ const SYNC_SCRIPT = `(async () => {
     '</div>' +
     (sentToApp === 'ok'
       ? '<div style="padding:12px 22px;background:rgba(52,211,153,.14);color:#34d399;font-size:13px;font-weight:600;">\\u2713 Sent to your IPO Ledger app. Open the app and tap Review \\u2014 no copying needed.</div>'
-      : sentToApp === 'fail'
-        ? '<div style="padding:12px 22px;background:rgba(251,191,36,.14);color:#fbbf24;font-size:13px;font-weight:600;">Could not send to the app. Tap Copy all below and paste it into the app instead.</div>'
+      : sentToApp
+        ? '<div style="padding:12px 22px;background:rgba(251,191,36,.14);color:#fbbf24;font-size:13px;font-weight:600;">' +
+          (sentToApp === 'refused'
+            ? 'This bookmark no longer works. Copy it again in the app. For now, tap Copy all below and paste it into the app.'
+            : 'Could not send to the app. Check your internet and tap the bookmark again, or tap Copy all below and paste it into the app.') +
+          '</div>'
         : '') +
     '<div style="padding:10px 22px;background:#12151f;border-bottom:1px solid rgba(148,163,184,.14);font-size:12px;color:#94a3b8;">' +
       (statusLine || 'No rows stored') +
@@ -284,7 +427,7 @@ const SYNC_SCRIPT = `(async () => {
 
   document.getElementById('__ipojiAccumClose').onclick = () => { box.remove(); style.remove(); };
   document.getElementById('__ipojiClearAll').onclick = () => {
-    if (confirm('Clear all ' + total + ' stored rows?')) { localStorage.removeItem(KEY); box.remove(); style.remove(); }
+    if (confirm('Clear all ' + total + ' stored rows?')) { localStorage.removeItem(KEY); localStorage.removeItem(RUN_KEY); box.remove(); style.remove(); }
   };
   document.getElementById('__ipojiShowAll').onclick = () => { fill(); ta.focus(); ta.select(); };
   document.getElementById('__ipojiCopyAll').onclick = async () => {
@@ -586,6 +729,9 @@ export function IpojiSyncPanel({
   const autoImportPending = useRef(false)
   // Which inbox delivery has already been opened automatically (once each).
   const inboxAutoStarted = useRef<string | null>(null)
+  // When the delivery being looked at was sent: clearing it must not also
+  // clear a newer one the script sent in the meantime.
+  const reviewedAt = useRef<string | undefined>(undefined)
   const [scriptCopied, setScriptCopied] = useState(false)
   const [bookmarkletCopied, setBookmarkletCopied] = useState(false)
   const [allotCopied, setAllotCopied] = useState<'script' | 'bookmarklet' | null>(null)
@@ -660,6 +806,7 @@ export function IpojiSyncPanel({
     setLoadingInbox(true)
     try {
       const rows = await loadIpojiInboxRows(inbox.id)
+      reviewedAt.current = inbox.created_at
       const text = JSON.stringify(rows)
       setPasteText(text)
       setFromInbox(true)
@@ -671,8 +818,8 @@ export function IpojiSyncPanel({
     }
   }
 
-  async function discardInbox() {
-    await clearIpojiInbox()
+  async function discardInbox(upTo: string | undefined = reviewedAt.current) {
+    await clearIpojiInbox(upTo)
     setFromInbox(false)
     queryClient.invalidateQueries({ queryKey: ['ipoji_inbox'] })
   }
@@ -1279,7 +1426,7 @@ export function IpojiSyncPanel({
                 {submitting ? 'Importing…' : 'Import'}
               </button>
             )}
-            <button onClick={discardInbox} className="btn-secondary">
+            <button onClick={() => void discardInbox(inbox.created_at)} className="btn-secondary">
               Discard
             </button>
           </div>
@@ -1354,8 +1501,10 @@ export function IpojiSyncPanel({
                       'Every time after that:\n' +
                       '1. Open ipoji.com/bids (logged in, Orders/Bids -> Current tab).\n' +
                       '2. iPhone: Bookmarks -> "ipoji sync". Android: type "ipoji sync" in the address bar and pick the bookmark.\n' +
-                      '3. Wait for it to finish. It sends the results to this app by itself.\n' +
+                      '3. Keep ipoji open until it finishes. It sends the results to this app by itself.\n' +
                       '4. Open this app: a "Review" button appears here. Tap it, check, import.\n\n' +
+                      'If you switch apps or lock the phone, it pauses and carries on when you come back. If the ipoji page ' +
+                      'reloaded or you closed it, tap the bookmark again within an hour to carry on.\n\n' +
                       'If sending ever fails, the results box has a "Copy all" button and you can paste here as before.\n\n' +
                       'Your ipoji login still never touches this app — the bookmarklet only reads the page you are already logged into, exactly like the computer script.'
                     : 'On the ipoji tab: open DevTools (F12), click Console, paste (Ctrl+V), press Enter. ' +
@@ -1401,6 +1550,12 @@ export function IpojiSyncPanel({
                 }
               />
             </div>
+            {isPhone && (
+              <p className="mt-2 text-xs" style={{ color: 'var(--ink-muted)' }}>
+                Keep ipoji open while the bookmark runs. Switching apps or locking the phone pauses it, and it carries
+                on when you come back. If the page reloads, tap the bookmark again.
+              </p>
+            )}
           </div>
 
           <div>
