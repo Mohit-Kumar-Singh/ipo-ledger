@@ -1,7 +1,7 @@
 import { friendlyError } from '../../lib/friendlyError'
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { LawIcon, LinkIcon } from '@primer/octicons-react'
+import { LawIcon, LinkIcon, PlusIcon } from '@primer/octicons-react'
 import { supabase } from '../../lib/supabase'
 import { useBankAccounts, useDematAccounts, queryKeys } from '../../lib/queries'
 import { useAuth } from '../../contexts/AuthContext'
@@ -49,6 +49,34 @@ export function BankAccountsPage() {
   const [editing, setEditing] = useState<EditingBank | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [linking, setLinking] = useState<string | null>(null)
+  // Which funder card currently has its "add UPI" form open.
+  const [addingFor, setAddingFor] = useState<string | null>(null)
+
+  // One card per funder: accounts linked to the same portal member are one
+  // funder; unlinked ones are grouped by holder name.
+  const groups = useMemo(() => {
+    const map = new Map<string, { key: string; name: string; linkedUserId: string | null; phoneDigits: string; items: BankAccount[] }>()
+    for (const b of banks) {
+      const key = b.linked_user_id ? `u:${b.linked_user_id}` : `n:${(b.account_holder_name ?? '').trim().toLowerCase()}`
+      let g = map.get(key)
+      if (!g) {
+        g = {
+          key,
+          name:
+            (b.linked_user_id ? linkableMembers.find((m) => m.id === b.linked_user_id)?.full_name : null) ??
+            b.account_holder_name ??
+            'Unnamed',
+          linkedUserId: b.linked_user_id,
+          phoneDigits: b.phone_e164?.replace(/^\+91/, '') ?? '',
+          items: [],
+        }
+        map.set(key, g)
+      }
+      if (!g.phoneDigits && b.phone_e164) g.phoneDigits = b.phone_e164.replace(/^\+91/, '')
+      g.items.push(b)
+    }
+    return [...map.values()]
+  }, [banks, linkableMembers])
 
   // Was part of the same Promise.all as the bank_accounts fetch — now just
   // invalidates the shared cache so this page (and Applications, which reads
@@ -210,7 +238,7 @@ export function BankAccountsPage() {
             Bank / UPI accounts
           </h1>
           <p className="text-sm" style={{ color: 'var(--ink-muted)' }}>
-            {banks.length} saved
+            {groups.length} funder{groups.length === 1 ? '' : 's'} · {banks.length} UPI / bank account{banks.length === 1 ? '' : 's'}
           </p>
         </div>
         {/* Select-all/bulk-delete lives here now, next to the Add button,
@@ -244,11 +272,15 @@ export function BankAccountsPage() {
           <button
             onClick={() => {
               setEditing(null)
+              setAddingFor(null)
               setShowForm((s) => !s)
             }}
-            className="btn-primary"
+            className="icon-btn"
+            aria-label={showForm ? 'Cancel adding a funder' : 'Add a new funder'}
+            title={showForm ? 'Cancel' : 'Add new funder'}
+            style={showForm ? { transform: 'rotate(45deg)' } : undefined}
           >
-            {showForm ? 'Cancel' : '+ Add bank/UPI account'}
+            <PlusIcon size={18} />
           </button>
         </div>
       </div>
@@ -290,9 +322,54 @@ export function BankAccountsPage() {
         </p>
       ) : (
         <>
-          <div className="card divide-y" style={{ borderColor: 'var(--border)' }}>
-          {banks.map((b) => (
-            <div key={b.id} className="stagger-item flex flex-wrap items-center justify-between gap-2 p-4">
+          <div className="space-y-4">
+            {groups.map((g) => (
+              <div key={g.key} className="card stagger-item overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-4">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="icon-badge icon-badge-good shrink-0" style={{ width: '2.25rem', height: '2.25rem' }}>
+                      <LawIcon size={16} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                        {g.name}
+                      </p>
+                      <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                        {g.items.length} UPI ID{g.items.length === 1 ? '' : 's'}
+                        {g.phoneDigits ? ` · +91 ${g.phoneDigits}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setShowForm(false)
+                      setEditing(null)
+                      setAddingFor(addingFor === g.key ? null : g.key)
+                    }}
+                    className="link-accent text-xs font-medium"
+                  >
+                    {addingFor === g.key ? 'Cancel' : '+ Add UPI ID'}
+                  </button>
+                </div>
+                {addingFor === g.key && session && (
+                  <div className="px-4 pb-4">
+                    <BankForm
+                      userId={session.user.id}
+                      isAdmin={isAdmin}
+                      dematPhoneByName={dematPhoneByName}
+                      linkableMembers={linkableMembers}
+                      prefill={{ holderName: g.items[0]?.account_holder_name ?? g.name, phoneDigits: g.phoneDigits, linkedUserId: g.linkedUserId ?? '' }}
+                      onCancel={() => setAddingFor(null)}
+                      onDone={() => {
+                        setAddingFor(null)
+                        load()
+                      }}
+                    />
+                  </div>
+                )}
+                <div className="divide-y" style={{ borderColor: 'var(--border)', borderTop: '1px solid var(--border)' }}>
+                  {g.items.map((b) => (
+            <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 p-4">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
                 <input
                   type="checkbox"
@@ -300,19 +377,17 @@ export function BankAccountsPage() {
                   onChange={() => toggleSelected(b.id)}
                   aria-label={`Select ${b.account_holder_name}`}
                 />
-                <div className="icon-badge icon-badge-good shrink-0" style={{ width: '2.25rem', height: '2.25rem' }}>
-                  <LawIcon size={16} />
-                </div>
-                <span className="font-medium" style={{ color: 'var(--ink-primary)' }}>
-                  {b.account_holder_name}
-                </span>
-                {b.upi_id && (
-                  <span className="break-all" style={{ color: 'var(--ink-muted)' }}>
+                {b.upi_id ? (
+                  <span className="break-all font-medium" style={{ color: 'var(--ink-primary)' }}>
                     {b.upi_id}
                   </span>
+                ) : (
+                  <span style={{ color: 'var(--ink-muted)' }}>No UPI ID</span>
+                )}
+                {b.account_holder_name && b.account_holder_name !== g.name && (
+                  <span style={{ color: 'var(--ink-muted)' }}>{b.account_holder_name}</span>
                 )}
                 {b.bank_name && <span style={{ color: 'var(--ink-muted)' }}>{b.bank_name}</span>}
-                {b.phone_e164 && <span style={{ color: 'var(--ink-muted)' }}>{b.phone_e164}</span>}
                 {b.is_default && <span className="badge badge-info">default</span>}
                 {sameUpiSiblings(b).length > 0 && (
                   <span
@@ -376,7 +451,10 @@ export function BankAccountsPage() {
                 )}
               </div>
             </div>
-          ))}
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
         </>
       )}
@@ -388,6 +466,7 @@ function BankForm({
   userId,
   isAdmin,
   existing,
+  prefill,
   dematPhoneByName,
   linkableMembers,
   onCancel,
@@ -396,22 +475,24 @@ function BankForm({
   userId: string
   isAdmin: boolean
   existing?: EditingBank
+  // Adding another UPI ID under a funder that already exists.
+  prefill?: { holderName: string; phoneDigits: string; linkedUserId: string }
   dematPhoneByName: Record<string, string>
   linkableMembers: Profile[]
   onCancel: () => void
   onDone: () => void
 }) {
-  const [holderName, setHolderName] = useState(existing?.holderName ?? '')
+  const [holderName, setHolderName] = useState(existing?.holderName ?? prefill?.holderName ?? '')
   const [upi, setUpi] = useState(existing?.upi ?? '')
   const [bankName, setBankName] = useState(existing?.bankName ?? '')
-  const [phoneDigits, setPhoneDigits] = useState(existing?.phoneDigits ?? '')
+  const [phoneDigits, setPhoneDigits] = useState(existing?.phoneDigits ?? prefill?.phoneDigits ?? '')
   const [isDefault, setIsDefault] = useState(existing?.isDefault ?? false)
   // New account only — an already-existing one has its own Link/Unlink
   // control in the list, no reason to duplicate that here. Lets an admin
   // adding a new UPI ID for someone already on the portal tie it to their
   // login in the same step, instead of a mandatory separate "Link to
   // member" click right after saving.
-  const [linkedUserId, setLinkedUserId] = useState('')
+  const [linkedUserId, setLinkedUserId] = useState(prefill?.linkedUserId ?? '')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
