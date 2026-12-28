@@ -9,7 +9,7 @@ import { describeFunctionError, supabase } from '../../lib/supabase'
 import { useIpos, useParentCompanies, queryKeys } from '../../lib/queries'
 import { optimisticRowUpdate, reportOptimisticFailure } from '../../lib/optimisticRowUpdate'
 import { useAuth } from '../../contexts/AuthContext'
-import { parseGmpPercent } from '../../lib/ipoGmp'
+import { oldGmpLabel, parseGmpPercent } from '../../lib/ipoGmp'
 import { canArchiveIpo, hasBiddingClosed, isOpenForBidding, nowIst } from '../../lib/ipoStatus'
 import { upsertIpoByIdentity } from '../../lib/ipoUpsert'
 import { isImportEligible, MIN_SYNC_GMP_PERCENT } from '../../lib/ipoEligibility'
@@ -477,8 +477,19 @@ export function IposPage() {
   // listed, all lumped together since none of them can still be applied
   // to), then Upcoming. sortIpos already ordered visibleIpos by status
   // priority, so each bucket below is a stable filter, not a re-sort.
-  const liveIpos = visibleIpos.filter((i) => deriveStatus(i).label === 'Open')
-  const upcomingIpos = visibleIpos.filter((i) => deriveStatus(i).label === 'Upcoming')
+  // Open/upcoming IPOs whose GMP is known and under 10% are hidden — not worth
+  // applying to. Unknown GMP stays visible. Closed ones always show, since
+  // people may already have applications on them.
+  const [showLowGmp, setShowLowGmp] = useState(false)
+  const isLowGmp = (i: Ipo) => {
+    const pct = parseGmpPercent(i.gmp_notes)
+    return pct !== null && pct < LOW_GMP_THRESHOLD
+  }
+  const allLiveIpos = visibleIpos.filter((i) => deriveStatus(i).label === 'Open')
+  const allUpcomingIpos = visibleIpos.filter((i) => deriveStatus(i).label === 'Upcoming')
+  const liveIpos = showLowGmp ? allLiveIpos : allLiveIpos.filter((i) => !isLowGmp(i))
+  const upcomingIpos = showLowGmp ? allUpcomingIpos : allUpcomingIpos.filter((i) => !isLowGmp(i))
+  const hiddenLowGmpCount = allLiveIpos.length - liveIpos.length + (allUpcomingIpos.length - upcomingIpos.length)
   const closedIpos = visibleIpos.filter((i) => !['Open', 'Upcoming'].includes(deriveStatus(i).label))
   // One list at a time, chosen with the segmented bar. Until the user picks
   // one, open on the first tab that has anything (Live, else Upcoming, else
@@ -700,6 +711,14 @@ export function IposPage() {
                   { value: 'closed', label: 'Closed', count: closedIpos.length },
                 ]}
               />
+              {(hiddenLowGmpCount > 0 || showLowGmp) && (
+                <button
+                  onClick={() => setShowLowGmp((v) => !v)}
+                  className="link-accent text-xs font-medium"
+                >
+                  {showLowGmp ? `Hide IPOs with GMP below ${LOW_GMP_THRESHOLD}%` : `${hiddenLowGmpCount} hidden — GMP below ${LOW_GMP_THRESHOLD}%. Show`}
+                </button>
+              )}
               {tabIpos.length === 0 ? (
                 <p className="card p-8 text-center text-sm" style={{ color: 'var(--ink-muted)' }}>
                   {EMPTY_TAB_TEXT[activeTab]}
@@ -762,6 +781,7 @@ function IpoCard({
   // already uses for "needs attention" elsewhere), not a fixed brand color,
   // so it stays on-theme in both light and dark without its own overrides.
   const gmpPercent = parseGmpPercent(ipo.gmp_notes)
+  const gmpOld = oldGmpLabel(ipo.gmp_notes, ipo.gmp_updated_at)
   const isHotGmp = gmpPercent != null && gmpPercent > 45
   // 40% is the reference point the current 6s spin was tuned at — above
   // that, speed scales up in the same proportion the GMP% rose (240 =
@@ -825,9 +845,15 @@ function IpoCard({
 
       {(ipo.gmp_notes || isAdmin) && (
         <div className="flex items-center justify-between gap-2">
-          <p className="font-mono-ipo truncate text-sm font-semibold" style={{ color: 'var(--good)' }}>
-            {ipo.gmp_notes}
-          </p>
+          <div className="flex min-w-0 items-center gap-2">
+            <p
+              className="font-mono-ipo truncate text-sm font-semibold"
+              style={{ color: gmpOld ? 'var(--ink-muted)' : 'var(--good)' }}
+            >
+              {ipo.gmp_notes}
+            </p>
+            {gmpOld && <span className="badge badge-warning shrink-0">GMP {gmpOld}</span>}
+          </div>
           {isAdmin && (
             <div className="flex shrink-0 items-center gap-2.5">
               <button

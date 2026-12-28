@@ -15,7 +15,7 @@ import { markSideSettled, logSettlementPayment, type SettleSide } from '../../li
 import { confirmDialog } from '../../lib/confirmDialog'
 import { summariseSells, trancheSplit, partialPositionSplit, partialPayoutMessage } from '../../lib/partialSells'
 import { nowIst } from '../../lib/ipoStatus'
-import { parseGmpPercent } from '../../lib/ipoGmp'
+import { oldGmpLabel, parseGmpPercent } from '../../lib/ipoGmp'
 import { firstIpoWord } from '../../lib/ipoDisplayName'
 import { SoldForm, sellPricePerShareFrom, type SoldFormState } from '../../components/SoldForm'
 import { Stat } from '../../components/Stat'
@@ -1151,6 +1151,11 @@ function SoldPayoutsSection({
     sendCustomWhatsapp(row.phone_e164, message)
   }
 
+  // The board view has no GMP date, so it comes from the IPO list (cached).
+  const ipoList = useIpos().data
+  const gmpOldFor = (row: AllotmentBoardRow) =>
+    oldGmpLabel(row.gmp_notes, ipoList?.find((i) => i.id === row.ipo_id)?.gmp_updated_at)
+
   function congratulateFunder(row: AllotmentBoardRow) {
     if (!row.bank_account_phone) return
     const gmpPercent = parseGmpPercent(row.gmp_notes)
@@ -1202,7 +1207,7 @@ function SoldPayoutsSection({
       row.company_name,
       row.holder_name,
       listingLabel(row),
-      gmpPercent != null ? `${gmpPercent}%` : '',
+      gmpPercent != null ? `${gmpPercent}%${gmpOldFor(row) ? ' (old)' : ''}` : '',
       expectedProfitText,
     ])
     sendCustomWhatsapp(row.bank_account_phone, message)
@@ -1520,7 +1525,8 @@ function SoldPayoutsSection({
                     {firstIpoWord(row.company_name)} · {row.lots} lot(s)
                     {row.bid_amount != null && ` · ₹${row.bid_amount.toLocaleString('en-IN')}`}
                     {row.listing_date && ` · Lists ${formatShortDate(row.listing_date, { weekday: 'short' })}`}
-                    {parseGmpPercent(row.gmp_notes) != null && ` · GMP ${parseGmpPercent(row.gmp_notes)}%`}
+                    {parseGmpPercent(row.gmp_notes) != null &&
+                      ` · GMP ${parseGmpPercent(row.gmp_notes)}%${gmpOldFor(row) ? ' (old)' : ''}`}
                   </p>
                   {(row.bank_account_holder_name || row.upi_id) && (
                     <p className="truncate">

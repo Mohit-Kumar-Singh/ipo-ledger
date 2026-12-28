@@ -28,6 +28,7 @@ export function IpoDashboardCard({
   allotmentDate,
   listingDate,
   gmpNotes,
+  gmpOld,
   priceHigh,
   lotSize,
   subscriptionRate,
@@ -53,6 +54,8 @@ export function IpoDashboardCard({
   allotmentDate: string | null
   listingDate: string | null
   gmpNotes: string | null
+  // "old" / "old, from 24 Dec" when the saved GMP is out of date, else null.
+  gmpOld?: string | null
   // Feed estimateLotProfit alongside gmpNotes — both null-able, since a
   // brand-new IPO can have a price band before ipoji ever reports a GMP
   // number, or vice versa. The estimate line below only renders once both
@@ -207,6 +210,7 @@ export function IpoDashboardCard({
               {gmpNotes}
             </p>
           )}
+          {gmpOld && <span className="badge badge-warning shrink-0">GMP {gmpOld}</span>}
           {subscriptionRate && (
             <p className="font-mono-ipo truncate text-xs font-medium" style={{ color: 'var(--accent)' }}>
               Retail subscription: {subscriptionRate}

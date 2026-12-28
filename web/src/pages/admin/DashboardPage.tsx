@@ -20,7 +20,7 @@ import { IpoDashboardCard } from '../../components/IpoDashboardCard'
 import { HoverCard } from '../../components/HoverCard'
 import { DashboardSellRow } from '../../components/DashboardSellRow'
 import { bidCutoffMs, isLiveIpo, nowIst } from '../../lib/ipoStatus'
-import { parseGmpPercent } from '../../lib/ipoGmp'
+import { oldGmpLabel, parseGmpPercent } from '../../lib/ipoGmp'
 import { showToast } from '../../lib/toast'
 import { computeProfitSplit, namesMatch, effectiveSplitWithFunder } from '../../lib/profitSplit'
 import { computeIpoAttribution, sameIdentity, type IpoAttribution } from '../../lib/applicationAttribution'
@@ -60,6 +60,7 @@ interface PendingPayout {
 }
 
 interface IpoProgress {
+  gmpOld: string | null
   ipoId: string
   companyName: string
   openDate: string
@@ -107,6 +108,7 @@ interface HighGmpAlert {
   openDate: string
   gmpPercent: number
   gmpNotes: string
+  gmpOld: string | null
 }
 
 // One block per IPO, one line per funder within it — the funder is ALWAYS
@@ -137,6 +139,8 @@ interface ExpectedProfitIpoBlock {
   // surfaced in ExpectedProfitPanel so it's visible which basis produced
   // the figures, not silently swapped underneath the same-looking number.
   priceSource: 'live' | 'gmp'
+  // Label for an out-of-date GMP behind a 'gmp' estimate (see oldGmpLabel).
+  gmpOld?: string | null
   livePricePerShare: number | null
   // True when this IPO has already listed but has no symbol on file — the
   // GMP estimate it's stuck showing is a pre-listing number that stopped
@@ -293,6 +297,7 @@ function buildExpectedProfitByIpo(
         ipoName: c.ipoName,
         funders: [],
         priceSource: livePrice != null ? 'live' : 'gmp',
+        gmpOld: c.gmpOld,
         livePricePerShare: livePrice,
         needsSymbolForLivePrice: livePrice == null && !!c.listingDate && todayStr >= c.listingDate && !c.symbol,
         overallProjectedProfit: 0,
@@ -546,7 +551,7 @@ export function DashboardPage() {
           .from('applications')
           .select(
             'demat_id, ipo_id, lots, applied_at, status, status_changed_at, mandate_status, ipoji_status_text, bid_amount, sell_price, split_profit_with_funder, ' +
-              'ipos(company_name, open_date, close_date, listing_date, price_high, lot_size, gmp_notes, is_archived, symbol), ' +
+              'ipos(company_name, open_date, close_date, listing_date, price_high, lot_size, gmp_notes, gmp_updated_at, is_archived, symbol), ' +
               'demat_accounts(holder_name, profit_share_percent, phone_e164, account_manager_id), ' +
               'bank_accounts!bank_account_id(account_holder_name, phone_e164, upi_id), ' +
               'funder_override:bank_accounts!funder_override_id(account_holder_name, phone_e164, upi_id), ' +
@@ -721,6 +726,7 @@ export function DashboardPage() {
           applied: appliedIds.size + quotaDone,
           totalActive: totalActive + quotaEligible,
           gmpNotes: ipo.gmp_notes,
+          gmpOld: oldGmpLabel(ipo.gmp_notes, ipo.gmp_updated_at),
           priceHigh: ipo.price_high,
           lotSize: ipo.lot_size,
           subscriptionRate: ipo.retail_subscription_rate,
@@ -763,6 +769,7 @@ export function DashboardPage() {
         openDate: ipo.open_date,
         gmpPercent,
         gmpNotes: ipo.gmp_notes ?? '',
+        gmpOld: oldGmpLabel(ipo.gmp_notes, ipo.gmp_updated_at),
       }))
       .sort((a, b) => a.openDate.localeCompare(b.openDate))
 
@@ -774,7 +781,7 @@ export function DashboardPage() {
           (new Date(`${a.openDate}T00:00:00Z`).getTime() - new Date(todayForGmp + 'T00:00:00Z').getTime()) / 86400000,
         )
         showToast(
-          `${a.companyName} opens ${daysOut <= 0 ? 'today' : `in ${daysOut} day${daysOut === 1 ? '' : 's'}`} (${a.openDate}) with GMP running high at ${a.gmpPercent}% (${a.gmpNotes}).`,
+          `${a.companyName} opens ${daysOut <= 0 ? 'today' : `in ${daysOut} day${daysOut === 1 ? '' : 's'}`} (${a.openDate}) with GMP running high at ${a.gmpPercent}% (${a.gmpNotes})${a.gmpOld ? ` — this GMP is ${a.gmpOld}` : ''}.`,
           'warning',
         )
       }
@@ -1263,6 +1270,7 @@ export function DashboardPage() {
                 allotmentDate={p.allotmentDate}
                 listingDate={p.listingDate}
                 gmpNotes={p.gmpNotes}
+                gmpOld={p.gmpOld}
                 priceHigh={p.priceHigh}
                 lotSize={p.lotSize}
                 subscriptionRate={p.subscriptionRate}
@@ -1622,6 +1630,9 @@ function ExpectedProfitPanel({ blocks }: { blocks: ExpectedProfitIpoBlock[] }) {
         <div key={b.ipoName}>
           <p className="mb-1 truncate font-semibold" style={{ color: 'var(--ink-primary)' }}>
             {b.ipoName}
+            {b.priceSource === 'gmp' && b.gmpOld && (
+              <span className="badge badge-warning ml-2">GMP {b.gmpOld}</span>
+            )}
             {b.priceSource === 'live' && b.livePricePerShare != null && (
               <span className="ml-2 text-[10px] font-normal" style={{ color: 'var(--accent)' }}>
                 live @ ₹{b.livePricePerShare}/share

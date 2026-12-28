@@ -90,6 +90,8 @@ export interface Ipo {
   registrar: Registrar
   registrar_url: string | null
   gmp_notes: string | null
+  // Set by a DB trigger whenever gmp_notes changes (migration 0117).
+  gmp_updated_at?: string | null
   issue_size: string | null
   retail_issue_size: string | null
   shareholder_issue_size: string | null
