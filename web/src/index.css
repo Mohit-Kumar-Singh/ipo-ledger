@@ -102,13 +102,15 @@ body {
 :root {
   color-scheme: light;
 
-  /* Space between the phone tab bar and the bottom of the screen. The full
-     home-indicator inset (34px) plus a margin left the bar floating too high;
-     iOS's own floating tab bar sits partly inside that inset, just above the
-     indicator. --tabbar-clearance is what content needs to stay clear of the
-     bar: its ~4.3rem height, this gap, and a little air. */
-  --tabbar-gap: max(0.5rem, calc(env(safe-area-inset-bottom) - 0.75rem));
-  --tabbar-clearance: calc(5.25rem + var(--tabbar-gap));
+  /* Phone tab bar, sized and placed like the one in WhatsApp — the standard
+     iOS floating tab bar, measured on iOS 27: 62px tall, 21px in from the
+     sides and 21px up from the bottom (partly inside the 34px home-indicator
+     inset). px, not rem, so it stays that size. --tabbar-clearance is what
+     content needs to stay clear of the bar: height, gap, and a little air. */
+  --tabbar-height: 62px;
+  --tabbar-side: 21px;
+  --tabbar-gap: max(8px, calc(env(safe-area-inset-bottom) - 13px));
+  --tabbar-clearance: calc(var(--tabbar-height) + var(--tabbar-gap) + 1rem);
 
   /* .card's own corner radius, as a token instead of duplicated literals —
      .aura (IposPage's hot-GMP glow ring) needs to match this exactly, and a
@@ -799,6 +801,10 @@ table {
    dark-on-dark, and the highlight/border tokens invert with the theme. */
 .glass-tabbar {
   position: relative;
+  height: var(--tabbar-height);
+  /* With the hairline border, 4px around the 54px tabs. */
+  padding: 3.5px;
+  border-radius: 9999px;
   background-color: var(--mat-chrome-bg);
   background-image: var(--mat-sheen);
   -webkit-backdrop-filter: var(--mat-blur);
@@ -815,11 +821,23 @@ table {
     0 0 0 0.5px color-mix(in srgb, var(--accent) 32%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
+/* One tab: icon centred 20px down, caption right under it, as iOS lays it out. */
+.glass-tab {
+  position: relative;
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding-top: 9px;
+  border-radius: 9999px;
+}
 /* iOS tab-bar caption: small, medium weight, tightly under the icon. */
 .glass-tab-label {
   font-size: 10px;
   font-weight: 500;
-  line-height: 1;
+  line-height: 12px;
   letter-spacing: 0.01em;
 }
 
