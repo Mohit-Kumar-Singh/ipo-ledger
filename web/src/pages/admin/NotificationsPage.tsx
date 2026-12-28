@@ -267,7 +267,7 @@ function buildFunderAllottedMessage(card: FunderAllottedCard): string {
     `${intro}\n\n` +
     `_Expected ${pl}_\n` +
     `${rupees(b.yourProfitPerLot)}*${card.totalLots} (no. of ipo alloted)=  *${rupees(b.netYourProfit)}*\n` +
-    `> ${rupees(b.lotAmount)} +  ${b.gmpPercent}% (GMP)≈ ${rupees(b.soldPrice)} ( sold price)\n` +
+    `> ${rupees(b.lotAmount)} +  ${b.gmpPercent}% (${card.gmpOld ? 'old GMP' : 'GMP'})≈ ${rupees(b.soldPrice)} ( sold price)\n` +
     `> ${rupees(b.soldPrice)} − ${rupees(b.lotAmount)} = ${rupees(b.profitPerLot)} ${pl}/lot \n` +
     cutLine +
     `> ${rupees(b.netProfitPerLot)} ÷ 2 (your share + my share ) = ${rupees(b.yourProfitPerLot)} your ${pl}/lot\n` +
@@ -549,7 +549,7 @@ export function NotificationsPage() {
             // — and funder cards/messages prefer the override when set
             // (see effectiveFunder()).
             'demat_id, ipo_id, lots, applied_at, status, mandate_status, ipoji_status_text, bid_amount, sell_price, split_profit_with_funder, ' +
-              'ipos(company_name, open_date, close_date, listing_date, price_high, lot_size, gmp_notes, is_archived), ' +
+              'ipos(company_name, open_date, close_date, listing_date, price_high, lot_size, gmp_notes, gmp_updated_at, is_archived), ' +
               'demat_accounts(holder_name, profit_share_percent, phone_e164, platform, dp_client_id, ' +
               'application_name, login_email, login_password, app_password, t_pin, logged_in_notes), ' +
               'bank_accounts!bank_account_id(account_holder_name, phone_e164, upi_id), ' +

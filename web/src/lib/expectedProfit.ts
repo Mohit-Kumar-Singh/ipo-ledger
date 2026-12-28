@@ -3,7 +3,7 @@
 // tile — extracted so the two never silently drift apart on how a projected
 // payout is computed. Everything here operates on the SAME row shape
 // (ProfitProjectionRow) NotificationsPage's admin query already fetches.
-import { parseGmpPercent } from './ipoGmp'
+import { oldGmpLabel, parseGmpPercent } from './ipoGmp'
 import { computeProfitSplit } from './profitSplit'
 import { rowSellSplit } from './partialSells'
 import { latestSoldOn } from './payoutDate'
@@ -62,6 +62,7 @@ export type ProfitProjectionRow = {
     price_high: number | null
     lot_size: number
     gmp_notes: string | null
+    gmp_updated_at?: string | null
     is_archived?: boolean
     // Optional — only the Dashboard's profit query selects it (to key a live
     // price lookup once listed); NotificationsPage's funder cards still work
@@ -124,6 +125,8 @@ export interface FunderAllottedCard {
   priceHigh: number | null
   lotSize: number
   gmpPercent: number | null
+  // Label when that GMP is out of date (see oldGmpLabel), else null.
+  gmpOld?: string | null
   // The IPO's own NSE ticker, once known/listed — lets expectedProfitBreakdown
   // use a live market price instead of the static GMP-based estimate.
   symbol: string | null
@@ -195,6 +198,7 @@ export function buildFunderAllottedCards(
         priceHigh: r.ipos.price_high,
         lotSize: r.ipos.lot_size,
         gmpPercent: parseGmpPercent(r.ipos.gmp_notes),
+        gmpOld: oldGmpLabel(r.ipos.gmp_notes, r.ipos.gmp_updated_at),
         symbol: r.ipos.symbol ?? null,
         holderNames: [],
         totalLots: 0,

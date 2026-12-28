@@ -20,6 +20,7 @@ import { sendCustomWhatsapp } from '../../lib/dispatchWhatsapp'
 import { useDematAccounts, useIpos, queryKeys } from '../../lib/queries'
 import { formatShortDate } from '../../lib/formatDate'
 import { isOpenForBidding } from '../../lib/ipoStatus'
+import { oldGmpLabel } from '../../lib/ipoGmp'
 import { estimateLotProfit } from '../../lib/lotProfitEstimate'
 import type { DematAccount, Ipo } from '../../types/database'
 
@@ -67,13 +68,15 @@ function buildMessage(ipo: Ipo): string {
   if (ipo.listing_date) lines.push(`📈 Listing ${formatShortDate(ipo.listing_date)}`)
 
   const est = estimateLotProfit(ipo.price_high, ipo.lot_size, ipo.gmp_notes)
+  const gmpOld = oldGmpLabel(ipo.gmp_notes, ipo.gmp_updated_at)
+  const gmpAge = gmpOld ? ` (${gmpOld})` : ''
   if (est) {
     const sign = est.grossProfit >= 0 ? '+' : '−'
     lines.push(
-      `🔥 Profit chances: GMP ${est.gmpPercent}% → about ${sign}${inr(Math.abs(est.grossProfit))} per lot (estimate, not guaranteed)`,
+      `🔥 Profit chances: GMP ${est.gmpPercent}%${gmpAge} → about ${sign}${inr(Math.abs(est.grossProfit))} per lot (estimate, not guaranteed)`,
     )
   } else if (ipo.gmp_notes) {
-    lines.push(`🔥 Profit chances: ${ipo.gmp_notes}`)
+    lines.push(`🔥 Profit chances: ${ipo.gmp_notes}${gmpAge}`)
   } else {
     lines.push('🔥 Profit chances: GMP not available yet')
   }
