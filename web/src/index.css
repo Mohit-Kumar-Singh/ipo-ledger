@@ -49,6 +49,16 @@ body {
    bottom tab bar up with it. With nothing for the document to scroll, the bar
    has nothing to follow. Desktop (lg, sidebar, no tab bar) is unchanged. */
 @media (max-width: 1023px) {
+  /* Opened from the iPhone home screen with the see-through status bar, iOS
+     sizes the page one status bar (62px) shorter than the screen whenever the
+     document isn't taller than that, leaving a dead strip at the bottom that
+     pushed the tab bar up. Only 100vh reports the real screen height there, so
+     the document is given that height. Not in Safari itself: its 100vh runs
+     behind the toolbar and would hide the tab bar. */
+  html[data-ios-app],
+  html[data-ios-app] body {
+    min-height: 100vh;
+  }
   .app-shell {
     position: fixed;
     inset: 0;
@@ -91,6 +101,14 @@ body {
 
 :root {
   color-scheme: light;
+
+  /* Space between the phone tab bar and the bottom of the screen. The full
+     home-indicator inset (34px) plus a margin left the bar floating too high;
+     iOS's own floating tab bar sits partly inside that inset, just above the
+     indicator. --tabbar-clearance is what content needs to stay clear of the
+     bar: its ~4.3rem height, this gap, and a little air. */
+  --tabbar-gap: max(0.5rem, calc(env(safe-area-inset-bottom) - 0.75rem));
+  --tabbar-clearance: calc(5.25rem + var(--tabbar-gap));
 
   /* .card's own corner radius, as a token instead of duplicated literals —
      .aura (IposPage's hot-GMP glow ring) needs to match this exactly, and a
