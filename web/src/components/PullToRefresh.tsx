@@ -7,6 +7,18 @@ const TRIGGER_DISTANCE = 64
 const RESISTANCE = 0.45
 const MAX_PULL = 90
 
+// True when the touch began somewhere a downward drag means something else: a
+// dropdown list (portaled to <body>, but React still bubbles its touches here),
+// a pop-up over the page, or an inner list that isn't at its own top. Pulling
+// there used to reload the page and lose whatever was being typed.
+function startedInOverlayOrInnerScroll(target: EventTarget, wrapper: Element) {
+  if (!(target instanceof Element) || !wrapper.contains(target)) return true
+  for (let el: Element | null = target; el && el !== wrapper; el = el.parentElement) {
+    if (el.scrollTop > 0 || getComputedStyle(el).position === 'fixed') return true
+  }
+  return false
+}
+
 // Wraps AppShell's scrollable route content. On phone/tablet the scroller is
 // AppShell's .app-scroll container (the document itself doesn't scroll), so
 // "at the top" is read from that, not from this wrapper's own scrollTop. Default
@@ -26,6 +38,7 @@ export function PullToRefresh({ children, onRefresh }: { children: ReactNode; on
     // ordinary downward scroll mid-page would get hijacked into a pull.
     const scroller = e.currentTarget.closest('.app-scroll')
     if (window.scrollY > 0 || (scroller?.scrollTop ?? 0) > 0) return
+    if (startedInOverlayOrInnerScroll(e.target, e.currentTarget)) return
     startY.current = e.touches[0].clientY
   }
 

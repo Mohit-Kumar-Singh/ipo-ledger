@@ -81,7 +81,10 @@ function steps(isAdmin: boolean): Step[] {
   ]
 }
 
-const MOBILE_BREAKPOINT = 768
+// Tailwind's lg, where AppShell swaps the drawer for the always-visible
+// sidebar. At 768 the tour never opened the drawer on tablets and pointed at
+// links that were off-screen.
+const MOBILE_BREAKPOINT = 1024
 const DRAWER_TRANSITION_MS = 320
 const SPOTLIGHT_PADDING = 6
 
@@ -198,7 +201,7 @@ export function OnboardingTour({ onRequireNavOpen, onActiveChange }: OnboardingT
         // every breakpoint below lg (harmless overshoot above lg, where the
         // tab bar is hidden and this card just sits a bit higher).
         className="card fixed inset-x-4 z-[60] p-5 sm:inset-x-auto sm:right-6 sm:w-80"
-        style={{ background: 'var(--surface)', bottom: 'calc(4.5rem + env(safe-area-inset-bottom))' }}
+        style={{ background: 'var(--surface)', bottom: 'var(--tabbar-clearance)' }}
       >
         <button
           onClick={finish}

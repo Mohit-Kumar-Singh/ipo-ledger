@@ -49,6 +49,16 @@ body {
    bottom tab bar up with it. With nothing for the document to scroll, the bar
    has nothing to follow. Desktop (lg, sidebar, no tab bar) is unchanged. */
 @media (max-width: 1023px) {
+  /* Opened from the iPhone home screen with the see-through status bar, iOS
+     sizes the page one status bar (62px) shorter than the screen whenever the
+     document isn't taller than that, leaving a dead strip at the bottom that
+     pushed the tab bar up. Only 100vh reports the real screen height there, so
+     the document is given that height. Not in Safari itself: its 100vh runs
+     behind the toolbar and would hide the tab bar. */
+  html[data-ios-app],
+  html[data-ios-app] body {
+    min-height: 100vh;
+  }
   .app-shell {
     position: fixed;
     inset: 0;
@@ -91,6 +101,16 @@ body {
 
 :root {
   color-scheme: light;
+
+  /* Phone tab bar, sized and placed like the one in WhatsApp — the standard
+     iOS floating tab bar, measured on iOS 27: 62px tall, 21px in from the
+     sides and 21px up from the bottom (partly inside the 34px home-indicator
+     inset). px, not rem, so it stays that size. --tabbar-clearance is what
+     content needs to stay clear of the bar: height, gap, and a little air. */
+  --tabbar-height: 62px;
+  --tabbar-side: 21px;
+  --tabbar-gap: max(8px, calc(env(safe-area-inset-bottom) - 13px));
+  --tabbar-clearance: calc(var(--tabbar-height) + var(--tabbar-gap) + 1rem);
 
   /* .card's own corner radius, as a token instead of duplicated literals —
      .aura (IposPage's hot-GMP glow ring) needs to match this exactly, and a
@@ -781,6 +801,10 @@ table {
    dark-on-dark, and the highlight/border tokens invert with the theme. */
 .glass-tabbar {
   position: relative;
+  height: var(--tabbar-height);
+  /* With the hairline border, 4px around the 54px tabs. */
+  padding: 3.5px;
+  border-radius: 9999px;
   background-color: var(--mat-chrome-bg);
   background-image: var(--mat-sheen);
   -webkit-backdrop-filter: var(--mat-blur);
@@ -797,11 +821,23 @@ table {
     0 0 0 0.5px color-mix(in srgb, var(--accent) 32%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
+/* One tab: icon centred 20px down, caption right under it, as iOS lays it out. */
+.glass-tab {
+  position: relative;
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding-top: 9px;
+  border-radius: 9999px;
+}
 /* iOS tab-bar caption: small, medium weight, tightly under the icon. */
 .glass-tab-label {
   font-size: 10px;
   font-weight: 500;
-  line-height: 1;
+  line-height: 12px;
   letter-spacing: 0.01em;
 }
 

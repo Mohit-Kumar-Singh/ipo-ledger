@@ -221,9 +221,11 @@ export function AppShell() {
         />
       )}
 
+      {/* max-lg:invisible while closed: off-screen alone still left every
+          drawer link reachable by VoiceOver and the Tab key. */}
       <aside
-        className={`glass-header fixed inset-y-0 left-0 z-50 flex w-72 shrink-0 flex-col transition-[transform,width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:translate-x-0 ${
-          navOpen ? 'translate-x-0' : '-translate-x-full'
+        className={`glass-header fixed inset-y-0 left-0 z-50 flex w-72 shrink-0 flex-col transition-[transform,width,visibility] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:translate-x-0 ${
+          navOpen ? 'translate-x-0' : 'max-lg:invisible -translate-x-full'
         } ${collapsed ? 'lg:w-16' : 'lg:w-64'}`}
         style={{
           borderRight: '1px solid var(--border)',
@@ -502,9 +504,9 @@ export function AppShell() {
         <main
           className="mx-auto max-w-6xl px-4 pt-6 sm:px-6 md:px-8 md:pt-8 lg:pb-8"
           // Extra bottom padding on phone/tablet so the fixed bottom tab bar
-          // (~4rem + home-indicator inset) never covers the last of the page.
+          // never covers the last of the page (see --tabbar-gap in index.css).
           // Removed at lg where the tab bar is hidden (lg:pb-8 above).
-          style={{ paddingBottom: 'calc(5.75rem + env(safe-area-inset-bottom))' }}
+          style={{ paddingBottom: 'var(--tabbar-clearance)' }}
         >
           {/* Phone/tablet only (PullToRefresh no-ops itself on hover-capable
               devices) — a full reload, not a per-page refetch hook, since
@@ -524,15 +526,16 @@ export function AppShell() {
           pill itself intercepts taps. Profile is the 5th tab (its avatar);
           everything not on the bar lives on the Profile page. */}
       <div
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pt-8 lg:hidden"
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center pt-8 lg:hidden"
         style={{
-          paddingBottom: 'calc(env(safe-area-inset-bottom) + 0.5rem)',
+          paddingInline: 'var(--tabbar-side)',
+          paddingBottom: 'var(--tabbar-gap)',
           // Scroll-edge fade: content dims out behind the floating bar
           // instead of running straight into it (iOS does the same).
           background: 'linear-gradient(to top, color-mix(in srgb, var(--page) 82%, transparent), transparent)',
         }}
       >
-        <nav className="glass-tabbar pointer-events-auto flex w-full max-w-md items-stretch rounded-[2rem] p-1.5">
+        <nav className="glass-tabbar pointer-events-auto flex w-full max-w-md items-stretch">
           {BOTTOM_TABS.map((t) => {
             const Icon = t.icon
             const isActive = t.to === '/' ? location.pathname === '/' : location.pathname.startsWith(t.to)
@@ -546,8 +549,8 @@ export function AppShell() {
                 aria-current={isActive ? 'page' : undefined}
                 aria-label={t.label}
                 title={t.label}
-                className="relative flex flex-1 flex-col items-center justify-center gap-1 rounded-[1.5rem] py-1.5"
-                style={{ color: isActive ? 'var(--accent)' : 'var(--header-fg-muted)', minHeight: '3.5rem' }}
+                className="glass-tab"
+                style={{ color: isActive ? 'var(--accent)' : 'var(--header-fg-muted)' }}
               >
                 {/* Shared layoutId — Framer Motion morphs this single pill
                     between whichever tab is active instead of each tab
@@ -557,7 +560,7 @@ export function AppShell() {
                 {isActive && (
                   <m.div
                     layoutId="bottom-tab-indicator"
-                    className="glass-tab-active absolute inset-0 rounded-[1.5rem]"
+                    className="glass-tab-active absolute inset-0 rounded-full"
                     transition={{ type: 'spring', stiffness: 500, damping: 35 }}
                   />
                 )}
@@ -591,13 +594,13 @@ export function AppShell() {
                 aria-current={isActive ? 'page' : undefined}
                 aria-label="Profile"
                 title="Profile"
-                className="relative flex flex-1 flex-col items-center justify-center gap-1 rounded-[1.5rem] py-1.5"
-                style={{ color: isActive ? 'var(--accent)' : 'var(--header-fg-muted)', minHeight: '3.5rem' }}
+                className="glass-tab"
+                style={{ color: isActive ? 'var(--accent)' : 'var(--header-fg-muted)' }}
               >
                 {isActive && (
                   <m.div
                     layoutId="bottom-tab-indicator"
-                    className="glass-tab-active absolute inset-0 rounded-[1.5rem]"
+                    className="glass-tab-active absolute inset-0 rounded-full"
                     transition={{ type: 'spring', stiffness: 500, damping: 35 }}
                   />
                 )}
@@ -609,8 +612,8 @@ export function AppShell() {
                   <span
                     className="flex items-center justify-center rounded-full text-[10px] font-bold"
                     style={{
-                      height: 23,
-                      width: 23,
+                      height: 22,
+                      width: 22,
                       background: 'var(--accent)',
                       color: '#ffffff',
                       outline: isActive ? '2px solid var(--accent)' : '2px solid transparent',
